@@ -1,6 +1,10 @@
 services:
   sco:
-    build: .
+    build:
+      context: .
+      args:
+        SAM_PASSWORD: ${SAM_PASSWORD:-holidayrush}
+        DEMO_LOGIN: ${DEMO_LOGIN:-1}
     hostname: sco
     ports:
       - "${SUPERSERVER_PORT:-1972}:1972"

@@ -11,7 +11,7 @@ for i in $(seq 1 120); do
   code=$(curl -s -o /dev/null -w '%{http_code}' -u superuser:SYS "http://localhost:$WEB_PORT/api/holidayrush/lots/next?item=PART003" || true)
   if [ "$code" = "200" ]; then
     echo "Ready."
-    echo "Dashboard:        http://localhost:$WEB_PORT/api/holidayrush/dashboard.html (superuser / SYS)"
+    echo "Sam's page:        http://localhost:$WEB_PORT/holidayrush/ (no login)"
     echo "Management Portal: http://localhost:$WEB_PORT/csp/sys/%25CSP.Portal.Home.zen?\$NAMESPACE=SC"
     exit 0
   fi

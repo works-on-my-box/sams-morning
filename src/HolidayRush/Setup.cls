@@ -1,17 +1,112 @@
 /// One-step setup of the Holiday Rush application inside the SCO namespace (SC):
-/// loads the CrunchCo data, rebuilds the SCO cubes and deploys the Business KPI definitions.
+/// loads the CrunchCo data, rebuilds the SCO cubes and deploys the Business KPI definitions, creates Sam's
+/// user and the web applications of his page, the API and IRIS BI.
 /// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
+/// Sam's password: environment variable SAM_PASSWORD (default holidayrush); the page signs in as Sam by
+/// itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
 {
+
+Parameter SAMPASSWORD = "holidayrush";
 
 ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
 {
     write "Loading CrunchCo data: ", ##class(HolidayRush.Data.Loader).LoadAll(root_"/dataset"), !
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
+    set password = $system.Util.GetEnviron("SAM_PASSWORD")
+    if password = "" set password = ..#SAMPASSWORD
+    do ..CreateSam(password)
     do ..CreateWebApp()
+    do ..CreatePageApp(root_"/src/web/")
+    do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", password)
+    do ..CreateBIApp()
     do ..AddHumidityService()
     quit $$$OK
+}
+
+/// User sam (Sam, the warehouse manager) with the role HolidayRushSam. The role itself gives no database and
+/// no portal: only the resource HolidayRush_App, which opens the API, and SQL SELECT on the tables the API
+/// reads. The rest Sam gets inside two web applications only, as their application roles: HolidayRushAPI in
+/// /api/holidayrush and HolidayRushBI (IRIS BI dashboards, view only) in /csp/holidayrush. No %All, no
+/// %Development, no %Admin, no %Ens_Portal, no SQL INSERT, UPDATE or DELETE.
+ClassMethod CreateSam(password As %String)
+{
+    new $namespace
+    set $namespace = "%SYS"
+    for res = "HolidayRush_App", "HolidayRush_Run" {
+        if '##class(Security.Resources).Exists(res) do ##class(Security.Resources).Create(res, $case(res, "HolidayRush_App": "Holiday Rush: Sam's page API", : "Holiday Rush: run the humidity feed now"), "")
+    }
+    // the SCO KPI API and IRIS BI keep their query cache in the SC database: both application roles write there
+    set roles(1) = $lb("HolidayRushSam", "Sam: opens the Holiday Rush API; reads the tables it needs (SQL SELECT)", "HolidayRush_App:U")
+    set roles(2) = $lb("HolidayRushAPI", "Application role of /api/holidayrush for Sam", "%DB_SC:RW,%DB_IRISTEMP:RW")
+    set roles(3) = $lb("HolidayRushBI", "Application role of /csp/holidayrush for Sam: views IRIS BI dashboards", "%DeepSee_Portal:U,%DB_SC:RW,%DB_IRISTEMP:RW")
+    for i = 1:1:3 {
+        set role = roles(i)
+        if ##class(Security.Roles).Exists($list(role, 1)) do ##class(Security.Roles).Delete($list(role, 1))
+        set sc = ##class(Security.Roles).Create($list(role, 1), $list(role, 2), $list(role, 3))
+        write "Role ", $list(role, 1), ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
+    }
+    if ##class(Security.Users).Exists("sam") do ##class(Security.Users).Delete("sam")
+    set sc = ##class(Security.Users).Create("sam", "HolidayRushSam", password, "Sam, warehouse manager", "SC", "", "", 0, 1)
+    write "User sam: ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
+    set $namespace = "SC"
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "GRANT SELECT ON SC_Data.Product, SC_Data.ProductInventory, SC_Data.Issue,"
+        _" SC_Core_Analytics_KPI.KpiDefinition, SC_Core_Analytics_KPI.DeepseeKpiSpec, SC_Core_Analytics_KPI.KpiDimension TO HolidayRushSam")
+    write "SQL SELECT for HolidayRushSam: ", $select(rs.%SQLCODE = 0: "granted", 1: rs.%Message), !
+}
+
+/// Web application of Sam's page: /holidayrush/, the page files (HTML and JS, no data) of <var>dir</var>,
+/// open without a login; the page reads its numbers from /api/holidayrush with Sam's login.
+ClassMethod CreatePageApp(dir As %String)
+{
+    new $namespace
+    set $namespace = "%SYS"
+    set name = "/holidayrush"
+    if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
+    set props("NameSpace") = "SC"
+    set props("Path") = dir
+    set props("ServeFiles") = 1
+    set props("CSPZENEnabled") = 0
+    set props("Recurse") = 0
+    set props("AutheEnabled") = 64
+    set props("Enabled") = 1
+    set props("Description") = "Holiday Rush: Sam's page (files only, no data)"
+    set sc = ##class(Security.Applications).Create(name, .props)
+    write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
+}
+
+/// Demo login of the page: on, the page signs in as Sam by itself (config.js carries his password);
+/// off, the page starts with a login form. do ##class(HolidayRush.Setup).DemoLogin(0)
+ClassMethod DemoLogin(on As %Boolean = 1, password As %String = {..#SAMPASSWORD}, dir As %String = "/opt/holidayrush/src/web/")
+{
+    set login = $select(on: {"user": "sam", "password": (password)}, 1: "")
+    set file = ##class(%Stream.FileCharacter).%New()
+    do file.LinkToFile(dir_"config.js")
+    do file.WriteLine("// Written by HolidayRush.Setup.DemoLogin: demo login "_$select(on: "on, the page signs in as Sam by itself", 1: "off, the page starts with a login form"))
+    do file.WriteLine("window.HOLIDAYRUSH = "_{"demoLogin": (login)}.%ToJSON()_";")
+    set sc = file.%Save()
+    write "Demo login: ", $select('$$$ISOK(sc): $system.Status.GetErrorText(sc), on: "on", 1: "off"), !
+}
+
+/// Web application of IRIS BI for Sam: /csp/holidayrush (the IRIS login form). Inside it Sam has the
+/// application role HolidayRushBI: he views the dashboards, he cannot edit them or open the Analyzer.
+ClassMethod CreateBIApp()
+{
+    new $namespace
+    set $namespace = "%SYS"
+    set name = "/csp/holidayrush"
+    if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
+    set props("NameSpace") = "SC"
+    set props("Path") = "/usr/irissys/csp/sc/"
+    set props("AutheEnabled") = 32
+    set props("DeepSeeEnabled") = 1
+    set props("CSPZENEnabled") = 1
+    set props("MatchRoles") = "HolidayRushSam:HolidayRushBI"
+    set props("Enabled") = 1
+    set props("Description") = "Holiday Rush: IRIS BI dashboards for Sam"
+    set sc = ##class(Security.Applications).Create(name, .props)
+    write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Adds the custom objects in <var>dir</var> (*.json) to the SCO data model through the SCO data model API
@@ -54,7 +149,8 @@ ClassMethod AddHumidityService(callInterval As %Integer = 3600)
     write "Production host ", name, ": ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
 }
 
-/// Web application of the Next-Expiring Lot API: /api/holidayrush (password login, like the SCO APIs).
+/// Web application of the API: /api/holidayrush (password login, like the SCO APIs). Users need the resource
+/// HolidayRush_App; Sam (role HolidayRushSam) gets the application role HolidayRushAPI here.
 ClassMethod CreateWebApp()
 {
     new $namespace
@@ -64,6 +160,8 @@ ClassMethod CreateWebApp()
     set props("NameSpace") = "SC"
     set props("DispatchClass") = "HolidayRush.Api.Rest"
     set props("AutheEnabled") = 32
+    set props("Resource") = "HolidayRush_App"
+    set props("MatchRoles") = "HolidayRushSam:HolidayRushAPI"
     set props("Enabled") = 1
     set props("Description") = "Holiday Rush: next-expiring lot API, humidity run and warehouse dashboard"
     set sc = ##class(Security.Applications).Create(name, .props)
@@ -73,7 +171,7 @@ ClassMethod CreateWebApp()
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
 ClassMethod BuildCubes()
 {
-    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube" {
+    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "WarehouseStockCube", "SalesOrderCube", "StoreOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
     }

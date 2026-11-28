@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>CrunchCo warehouse - Monday morning</title>
+<!-- Sam's page: HTML and JS only. The numbers come from /api/holidayrush/dashboard with Sam's login:
+     with the demo login on (config.js) the page signs in as Sam by itself, otherwise it asks. -->
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;background:#f6f7f9;color:#1d2433}
+h1{font-size:22px;margin:0 0 6px}.sub{color:#5b6475;font-size:13px;margin-bottom:16px}.sub a{color:#1d5bd8}
+.tiles{display:flex;gap:12px;flex-wrap:wrap}
+.tile{background:#fff;border-radius:8px;padding:14px 18px;min-width:170px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.tile b{display:block;font-size:28px;margin-top:4px}.tile small{display:block;color:#5b6475;margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin-top:16px}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:4px 6px;border-bottom:1px solid #e3e6ea;text-align:left}
+td.n,th.n{text-align:right}
+.card{background:#fff;border-radius:8px;padding:12px 16px;box-shadow:0 1px 3px rgba(0,0,0,.12)}.warn{color:#b42318}
+#login{display:none;background:#fff;border-radius:8px;padding:16px 20px;max-width:320px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+#login input{display:block;width:100%;box-sizing:border-box;margin:4px 0 10px;padding:6px}#login p{margin:0 0 10px}
+</style>
+<script src="config.js"></script>
+</head><body>
+<h1>CrunchCo Distribution Center <span id="asof"></span></h1>
+<div class="sub" id="sub"></div>
+<form id="login"><p>Sign in to see the warehouse.</p><p class="warn" id="loginError"></p>
+<label>User name<input id="user" autocomplete="username" value="sam"></label>
+<label>Password<input id="password" type="password" autocomplete="current-password"></label>
+<button type="submit">Sign in</button></form>
+<div id="page" style="display:none">
+<div class="tiles" id="tiles"></div>
+<div class="grid">
+<div class="card"><h3>Humidity alerts</h3><div id="humidity"></div></div>
+<div class="card"><h3>Supplier on-time delivery</h3><table id="suppliers"></table></div>
+<div class="card"><h3>Next good lot per item (ships 3+ weeks before expiry)</h3><table id="lots"></table></div>
+<div class="card"><h3>Expiring stock by category</h3><table id="categories"></table></div>
+<div class="card"><h3>Late orders by store</h3><table id="stores"></table></div>
+<div class="card"><h3>Revenue by product</h3><table id="revenue"></table></div>
+</div>
+</div>
+<script>
+const cfg = window.HOLIDAYRUSH || {};
+const API = "/api/holidayrush/dashboard";
+let auth = null;
+try { auth = sessionStorage.getItem("holidayrush.auth"); } catch (e) {}
+if (!auth && cfg.demoLogin) auth = "Basic " + btoa(cfg.demoLogin.user + ":" + cfg.demoLogin.password);
+
+const fmt = n => typeof n === "number" ? n.toLocaleString("en-US") : (n || "-");
+const pct = n => typeof n === "number" ? n.toFixed(1) + "%" : "-";
+const usd = n => typeof n === "number" ? "$" + n.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}) : "-";
+const rows = (id, head, data) => {
+  document.getElementById(id).innerHTML = "<tr>" + head.map(h => "<th" + (h[1] ? " class='n'" : "") + ">" + h[0] + "</th>").join("") + "</tr>"
+    + data.map(r => "<tr>" + r.map((c, i) => "<td" + (head[i][1] ? " class='n'" : "") + ">" + c + "</td>").join("") + "</tr>").join("");
+};
+
+function showLogin(message) {
+  document.getElementById("page").style.display = "none";
+  document.getElementById("login").style.display = "block";
+  document.getElementById("loginError").textContent = message || "";
+}
+
+document.getElementById("login").addEventListener("submit", e => {
+  e.preventDefault();
+  auth = "Basic " + btoa(document.getElementById("user").value + ":" + document.getElementById("password").value);
+  try { sessionStorage.setItem("holidayrush.auth", auth); } catch (err) {}
+  load();
+});
+
+function load() {
+  fetch(API, {headers: auth ? {Authorization: auth} : {}, credentials: "omit"})
+    .then(r => {
+      if (r.status === 401) { try { sessionStorage.removeItem("holidayrush.auth"); } catch (e) {} showLogin(auth ? "Wrong user name or password." : ""); return null; }
+      if (!r.ok) throw new Error("the API answered " + r.status);
+      return r.json();
+    })
+    .then(d => { if (d) render(d); })
+    .catch(e => { document.getElementById("sub").innerHTML = "<span class='warn'>Could not load the numbers: " + e.message + "</span>"; });
+}
+
+function render(d) {
+  document.getElementById("login").style.display = "none";
+  document.getElementById("page").style.display = "block";
+  document.getElementById("asof").textContent = "- as of " + d.asOf;
+  const bi = "<a href='" + d.irisBiDashboard + "' target='_blank' rel='noopener'>Open in IRIS BI</a>"
+    + (cfg.demoLogin ? " (IRIS sign-in: " + cfg.demoLogin.user + " / " + cfg.demoLogin.password + ")" : "");
+  document.getElementById("sub").innerHTML = "Today is " + d.asOf + ", the date of the data snapshot. " + bi;
+  const k = d.kpis, ex = k.expiringInventory, so = k.supplierOnTime;
+  const t = [
+    ["Late store orders", fmt(k.lateStoreOrders), "delivered or expected more than a day after the promised date"],
+    ["Expiring inventory", pct(ex.pct), fmt(ex.expiredUnits) + " expired + " + fmt(ex.tooSoonToShipUnits) + " too soon to ship, of " + fmt(ex.inStockUnits) + " units"],
+    ["Supplier on-time", pct(so.pct), fmt(so.onTime) + " of " + fmt(so.delivered) + " deliveries, " + fmt(so.late) + " late"],
+    ["Very damp hours ahead", fmt(k.veryDampHoursAhead), "forecast hours at 90%+ humidity"],
+    ["Revenue", usd(k.revenueUsd), "value of all active store order lines"]];
+  document.getElementById("tiles").innerHTML = t.map(x => "<div class='tile'>" + x[0] + "<b>" + x[1] + "</b><small>" + x[2] + "</small></div>").join("");
+  document.getElementById("humidity").innerHTML = d.humidityIssues.length
+    ? d.humidityIssues.map(i => "<p class='warn'>" + i.description + (i.severityText ? " <small>(" + i.severityText + ")</small>" : "") + "</p>").join("")
+    : "<p>No damp air in the forecast.</p>";
+  const late = Object.fromEntries(d.supplierLate.map(s => [s.label, s.value]));
+  rows("suppliers", [["Supplier"], ["On time", 1], ["Late deliveries", 1], ["Delivered", 1]],
+    d.supplierOnTime.sort((a, b) => a.pct - b.pct).map(s => [s.label, pct(s.pct), fmt(late[s.label]), fmt(s.whole)]));
+  rows("lots", [["Item"], ["Next good lot expires"], ["Units expired", 1], ["Units too soon to ship", 1]],
+    d.nextLots.map(l => [l.item + " " + (l.name || ""), l.nextGoodLotExpires || "<span class='warn'>none</span>", fmt(l.unitsExpired), fmt(l.unitsTooSoonToShip)]));
+  rows("categories", [["Category"], ["Expiring", 1], ["Units", 1], ["In stock", 1]],
+    d.expiringByCategory.sort((a, b) => b.pct - a.pct).map(c => [c.label, pct(c.pct), fmt(c.part), fmt(c.whole)]));
+  rows("stores", [["Store"], ["Late orders", 1]], d.lateOrdersByStore.sort((a, b) => b.value - a.value).map(s => [s.label, fmt(s.value)]));
+  rows("revenue", [["Product"], ["Revenue", 1]], d.revenueByProduct.sort((a, b) => b.value - a.value).map(p => [p.label, usd(p.value)]));
+}
+
+load();
+</script></body></html>

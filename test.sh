@@ -8,4 +8,4 @@
 set -e
 cd "$(dirname "$0")"
 command -v docker >/dev/null || { echo "Docker is required."; exit 1; }
-exec docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/app:ro" --entrypoint python3 sco /app/tests/run.py "$@"
+exec docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 -e SAM_PASSWORD -v "$PWD:/app:ro" --entrypoint python3 sco /app/tests/run.py "$@"

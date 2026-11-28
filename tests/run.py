@@ -3,7 +3,8 @@
 A test file defines run(t) and reports each check with t.check or t.check_map:
   t.csv(name)        rows of dataset/<name> as dicts
   t.get(path)        JSON answer of GET <app><path> (user superuser, password SYS)
-  t.call(path, auth=True, method="GET")   (HTTP status, JSON answer or text) of <method> <app><path>, errors included
+  t.call(path, auth=True, method="GET", body=None)   (HTTP status, JSON answer or text) of <method> <app><path>,
+                     errors included; auth: True superuser, False no login, or (user, password); body: sent as JSON
   t.check(name, expected, got)
   t.check_map(name, expected, got)   two dicts; a failure names the first keys that differ
 Every check prints "ok: <name>" or "FAIL: <name>: expected ..., got ...".
@@ -40,8 +41,14 @@ class Checks:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.load(r)
 
-    def call(self, path, auth=True, method="GET"):
-        req = urllib.request.Request(APP + path, headers={"Authorization": AUTH} if auth else {}, method=method)
+    def call(self, path, auth=True, method="GET", body=None):
+        headers = {}
+        if auth:
+            headers["Authorization"] = AUTH if auth is True else "Basic " + base64.b64encode(":".join(auth).encode()).decode()
+        data = None
+        if body is not None:
+            data, headers["Content-Type"] = json.dumps(body).encode(), "application/json"
+        req = urllib.request.Request(APP + path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 status, raw = r.status, r.read()
