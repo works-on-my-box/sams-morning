@@ -18,6 +18,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 {
 <Routes>
 <Route Url="/lots/next" Method="GET" Call="NextLot"/>
+<Route Url="/humidity/run" Method="POST" Call="RunHumidity"/>
 </Routes>
 }
 
@@ -55,6 +56,26 @@ ClassMethod NextLot() As %Status
     }
     set answer.lot = {"lotId": (rs.uid), "location": (rs.siteLocationId), "quantity": (+rs.quantity), "uom": (rs.quantityUom), "expirationDate": (rs.expirationDate)}
     quit ..Reply(200, answer)
+}
+
+/// POST /humidity/run[?replay=sample] — runs the humidity feed now (live Open-Meteo, or the saved
+/// sample answer moved to today) and returns the result with the open humidity issues.
+ClassMethod RunHumidity() As %Status
+{
+    set replay = $get(%request.Data("replay", 1))
+    if replay = "sample" set ^HolidayRush("weatherFile") = "/opt/holidayrush/data/weather/open-meteo-sample.json"
+    try {
+        set result = ##class(HolidayRush.Humidity.Feed).Run()
+    } catch ex {
+        set result = "failed: "_ex.DisplayString()
+    }
+    if replay = "sample" kill ^HolidayRush("weatherFile")
+    set issues = []
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, description, severity, status FROM SC_Data.Issue WHERE issueCategory = 'Humidity' AND status = 'open' ORDER BY uid")
+    while rs.%Next() {
+        do issues.%Push({"uid": (rs.uid), "description": (rs.description), "severity": (rs.severity), "status": (rs.status)})
+    }
+    quit ..Reply(200, {"result": (result), "openHumidityIssues": (issues)})
 }
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status

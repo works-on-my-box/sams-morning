@@ -1,0 +1,18 @@
+{
+  "name": "WarehouseDampHours",
+  "label": "Very damp hours ahead",
+  "description": "Forecast hours with relative humidity of 90% or more at the warehouse location",
+  "type": "DeepSee",
+  "status": "Active",
+  "watchingThreshold": 1,
+  "warningThreshold": 6,
+  "issueKpi": false,
+  "deepseeKpiSpec": {
+    "cube": "HumidityCube",
+    "valueType": "raw",
+    "kpiConditions": ["[kind].[H1].[kind].&[forecast]", "[humidityBand].[H1].[band].&[VeryDamp]"],
+    "kpiDimensions": [
+      { "name": "location", "label": "Location", "cubeDimension": "[location].[H1].[id]" }
+    ]
+  }
+}

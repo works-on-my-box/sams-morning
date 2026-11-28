@@ -10,7 +10,28 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
     do ..CreateWebApp()
+    do ..AddHumidityService()
     quit $$$OK
+}
+
+/// Adds the humidity feed to the running SCO production (it fetches on start, then hourly).
+ClassMethod AddHumidityService(callInterval As %Integer = 3600)
+{
+    set name = "HolidayRush.Humidity.Service"
+    set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
+    for i = prod.Items.Count():-1:1 {
+        if prod.Items.GetAt(i).Name = name do prod.Items.RemoveAt(i)
+    }
+    set item = ##class(Ens.Config.Item).%New()
+    set item.Name = name, item.ClassName = name, item.Enabled = 1, item.PoolSize = 1
+    set setting = ##class(Ens.Config.Setting).%New()
+    set setting.Name = "CallInterval", setting.Value = callInterval, setting.Target = "Adapter"
+    do item.Settings.Insert(setting)
+    do prod.Items.Insert(item)
+    set sc = prod.%Save()
+    if $$$ISOK(sc) set sc = prod.SaveToClass()
+    if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
+    write "Production host ", name, ": ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Web application of the Next-Expiring Lot API: /api/holidayrush (password login, like the SCO APIs).
@@ -32,7 +53,7 @@ ClassMethod CreateWebApp()
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
 ClassMethod BuildCubes()
 {
-    for cube = "SupplyShipmentCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube" {
+    for cube = "SupplyShipmentCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
     }
