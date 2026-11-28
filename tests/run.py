@@ -1,0 +1,83 @@
+"""Runs every tests/test_*.py (in name order) against the running app; ./test.sh starts it.
+
+A test file defines run(t) and reports each check with t.check or t.check_map:
+  t.csv(name)        rows of dataset/<name> as dicts
+  t.get(path)        JSON answer of GET <app><path> (user superuser, password SYS)
+  t.check(name, expected, got)
+  t.check_map(name, expected, got)   two dicts; a failure names the first keys that differ
+Every check prints "ok: <name>" or "FAIL: <name>: expected ..., got ...".
+The exit code is 0 only when every check is ok. Arguments: names of test files to run (default: all).
+"""
+import base64
+import csv
+import glob
+import importlib.util
+import json
+import os
+import sys
+import traceback
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the web gateway of the compose project; README checks use the same paths on http://localhost:52773
+APP = os.environ.get("APP_URL", "http://webgateway")
+AUTH = "Basic " + base64.b64encode(b"superuser:SYS").decode()
+
+
+class Checks:
+    def __init__(self):
+        self.ok = 0
+        self.failed = 0
+
+    def csv(self, name):
+        with open(os.path.join(ROOT, "dataset", name), newline="", encoding="utf-8-sig") as f:
+            return list(csv.DictReader(f))
+
+    def get(self, path):
+        req = urllib.request.Request(APP + path, headers={"Authorization": AUTH})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.load(r)
+
+    def check(self, name, expected, got):
+        if expected == got:
+            self.ok += 1
+            print("ok: " + name)
+        else:
+            self.failed += 1
+            print("FAIL: {}: expected {!r}, got {!r}".format(name, expected, got))
+
+    def check_map(self, name, expected, got):
+        keys = sorted(set(expected) | set(got), key=str)
+        diff = [k for k in keys if expected.get(k) != got.get(k)]
+        if not diff:
+            self.ok += 1
+            print("ok: {} ({} keys)".format(name, len(keys)))
+        else:
+            self.failed += 1
+            shown = "; ".join("{}: expected {!r}, got {!r}".format(k, expected.get(k), got.get(k)) for k in diff[:3])
+            print("FAIL: {}: {} of {} keys differ, e.g. {}".format(name, len(diff), len(keys), shown))
+
+
+def main(names):
+    files = sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
+    if names:
+        files = [f for f in files if os.path.basename(f) in names or os.path.basename(f)[:-3] in names]
+    t = Checks()
+    for path in files:
+        spec = importlib.util.spec_from_file_location(os.path.basename(path)[:-3], path)
+        module = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(module)
+            module.run(t)
+        except Exception as e:
+            t.failed += 1
+            hint = " (is the app running? ./setup.sh)" if isinstance(e, (urllib.error.URLError, OSError)) else ""
+            print("FAIL: {}: stopped with {}: {}{}".format(os.path.basename(path), type(e).__name__, e, hint))
+            traceback.print_exc(limit=2, file=sys.stdout)
+    print("{} ok, {} failed".format(t.ok, t.failed))
+    return 0 if t.failed == 0 and t.ok > 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

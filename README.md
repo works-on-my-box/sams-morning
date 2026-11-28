@@ -19,10 +19,12 @@ Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
 | Task | What it is | Check |
 |---|---|---|
-| 1. Supplier Performance KPI | KPI `SupplierOnTimeDelivery` on the SCO cube `SupplyShipmentCube`: delivered shipments that arrived early or on time against the committed time, by supplier | `curl -s -u superuser:SYS "http://localhost:52773/api/SC/scbi/v1/kpi/values/SupplierOnTimeDelivery?expandDimension=supplier"` |
+| 1. Supplier Performance KPI | A delivered supply shipment is on time when it arrives no more than 8 hours after its committed time of arrival (the SCO rule of the cube `SupplyShipmentCube`; early counts as on time), and the KPIs `SupplierOnTimeDelivery` (share on time) and `SupplierLateDeliveries` (number of late deliveries) split this by supplier and by purchase order, the one each shipment delivers according to its lines (cube `SupplierDeliveryCube`, built on `SupplyShipmentCube`) | `curl -s -u superuser:SYS "http://localhost:52773/api/SC/scbi/v1/kpi/values/SupplierOnTimeDelivery?expandDimension=supplier"`; `curl -s -u superuser:SYS "http://localhost:52773/api/SC/scbi/v1/kpi/values/SupplierLateDeliveries?expandDimension=supplier"` (`expandDimension=purchaseOrder` for orders) |
 | 2. Next-Expiring Lot API | `GET /api/holidayrush/lots/next?item=PART003` returns the in-stock lot that expires next, skipping expired lots and lots that expire within 3 weeks of `asOf` (default: the data snapshot date, 2026-12-11) | `curl -s -u superuser:SYS "http://localhost:52773/api/holidayrush/lots/next?item=PART003"` |
 | 3. Humidity Alerts | Business service `HolidayRush.Humidity.Service` in the SCO production pulls hourly humidity for the warehouse coordinates from [Open-Meteo](https://open-meteo.com) (no key) every hour, the cube `HumidityCube` and the KPI `WarehouseDampHours` count forecast hours at 90% or more, and an SCO issue (category `Humidity`) is opened for the day | `curl -s -u superuser:SYS -X POST "http://localhost:52773/api/holidayrush/humidity/run?replay=sample"` (without `?replay=sample` it uses the live forecast) |
 | 4. Warehouse Dashboard | One page: expiring stock, late store orders, revenue by product, supplier on-time delivery, humidity alerts and the next good lot of every item, all read from SCO KPIs | `curl -s -u superuser:SYS "http://localhost:52773/api/holidayrush/dashboard"`; page: `/api/holidayrush/dashboard.html` |
+
+`./test.sh` checks the running app: it computes the expected numbers from `dataset/*.csv` and compares them with the answers of the checks above, one `ok` or `FAIL` line per check, exit code 0 only when all are `ok`; it needs only Docker.
 
 ## Code
 
