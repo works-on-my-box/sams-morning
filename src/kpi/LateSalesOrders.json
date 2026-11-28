@@ -1,0 +1,18 @@
+{
+  "name": "LateSalesOrders",
+  "label": "Late store orders",
+  "description": "Sales orders delivered or still open more than 24 hours after the committed delivery date",
+  "type": "DeepSee",
+  "baseObject": "SalesOrder",
+  "status": "Active",
+  "issueKpi": false,
+  "deepseeKpiSpec": {
+    "cube": "SalesOrderCube",
+    "valueType": "raw",
+    "kpiConditions": ["[latestDeliveryVsCommitted].[H1].[status].&[Late]"],
+    "kpiDimensions": [
+      { "name": "store", "label": "Store", "cubeDimension": "[customer].[H1].[name]" },
+      { "name": "orderStatus", "label": "Order status", "cubeDimension": "[orderStatus].[H1].[orderStatus]" }
+    ]
+  }
+}

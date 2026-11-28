@@ -62,20 +62,7 @@ return "{} readings from {}".format(n, source)
 /// Reads the KPI; when very damp hours are forecast, opens or refreshes one issue per location and day.
 ClassMethod Evaluate(locationId As %String) As %String
 {
-    new %request, %response
-    set %request = ##class(%CSP.Request).%New()
-    set %response = ##class(%CSP.Response).%New()
-    // outside a REST request the SCO KPI API writes a dump of %request to the current device
-    set io = $io
-    open "/dev/null":"W":1
-    use "/dev/null"
-    try {
-        set kpi = ##class(SC.Core.API.KPI.KpiApiImpl).GetKpiValue("WarehouseDampHours")
-    } catch ex {}
-    use io
-    close "/dev/null"
-    if $data(ex), $isobject(ex) throw ex
-    set hours = +kpi.values.%Get(0).value
+    set hours = +##class(HolidayRush.KpiReader).Value("WarehouseDampHours")
     if hours = 0 quit "KPI WarehouseDampHours = 0, no issue"
 
     // the first very damp forecast hour and the peak, for the issue text

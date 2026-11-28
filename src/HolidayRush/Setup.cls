@@ -42,10 +42,10 @@ ClassMethod CreateWebApp()
     set name = "/api/holidayrush"
     if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
     set props("NameSpace") = "SC"
-    set props("DispatchClass") = "HolidayRush.Api.Lots"
+    set props("DispatchClass") = "HolidayRush.Api.Rest"
     set props("AutheEnabled") = 32
     set props("Enabled") = 1
-    set props("Description") = "Holiday Rush: next-expiring lot API"
+    set props("Description") = "Holiday Rush: next-expiring lot API, humidity run and warehouse dashboard"
     set sc = ##class(Security.Applications).Create(name, .props)
     write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
 }
