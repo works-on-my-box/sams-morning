@@ -2,9 +2,11 @@
 /// GET /dashboard.html — Sam's warehouse dashboard; GET /dashboard — its numbers as JSON.
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now.
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
-/// returns the in-stock lot of the item that expires next, skipping lots that are already
-/// expired or expire within <var>minDays</var> days of <var>asOf</var> (too soon to ship).
-/// <var>asOf</var> defaults to the dataset snapshot date, Friday 2026-12-11.
+/// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
+/// <var>asOf</var> (expired) or before <var>asOf</var> + <var>minDays</var> days, 00:00 (too soon to ship)
+/// are skipped and counted; of the rest the earliest expiration wins, equal ones by the smaller lot id.
+/// <var>asOf</var> defaults to the dataset snapshot date, Friday 2026-12-11. Errors: 400 bad or missing
+/// parameter, 404 with reason unknownItem or noLotToShip, 401 without a login.
 Class HolidayRush.Api.Rest Extends %CSP.REST
 {
 
@@ -29,33 +31,42 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 ClassMethod NextLot() As %Status
 {
     set item = $get(%request.Data("item", 1))
-    if item = "" quit ..Reply(400, {"error": "item is required, e.g. /lots/next?item=PART003"})
+    if item = "" quit ..Reply(400, {"reason": "badRequest", "error": "item is required, e.g. /lots/next?item=PART003"})
     set asOf = $get(%request.Data("asOf", 1), ..#SNAPSHOTDATE)
+    set asOfH = $select(asOf ? 4N1"-"2N1"-"2N: $zdateh(asOf, 3, , , , , , , -1), 1: -1)
+    if asOfH = -1 quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11"})
     set minDays = $get(%request.Data("minDays", 1), ..#MINDAYS)
+    if minDays '? 1.4N quit ..Reply(400, {"reason": "badRequest", "error": "minDays must be a whole number of days, e.g. 21"})
     set location = $get(%request.Data("location", 1))
-    set asOfH = $zdateh(asOf, 3, , , , , , , -1)
-    if asOfH = -1 quit ..Reply(400, {"error": "asOf must be a date like 2026-12-11"})
+
+    // the item as the SCO product master spells it
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT %EXACT(uid) AS uid FROM SC_Data.Product WHERE uid = ?", item)
+    if 'rs.%Next() quit ..Reply(404, {"reason": "unknownItem", "error": ("No item "_item_" in the SCO product master"), "item": (item)})
+    set item = rs.uid
+
+    set asOfTs = $zdate(asOfH, 3)_" 00:00:00"
     set cutoff = $zdate(asOfH + minDays, 3)_" 00:00:00"
+    set where = " FROM SC_Data.ProductInventory WHERE productId = ? AND quantity > 0"_$select(location '= "": " AND siteLocationId = ?", 1: "")
+    kill args set args = 1, args(1) = item
+    if location '= "" set args = 2, args(2) = location
 
-    set sql = "SELECT uid, productId, siteLocationId, quantity, quantityUom, expirationDate"
-        _" FROM SC_Data.ProductInventory WHERE productId = ? AND quantity > 0"
-        _" AND expirationDate >= ?"_$select(location '= "": " AND siteLocationId = ?", 1: "")
-        _" ORDER BY expirationDate, uid"
-    set rs = $select(location '= "": ##class(%SQL.Statement).%ExecDirect(, sql, item, cutoff, location),
-        1: ##class(%SQL.Statement).%ExecDirect(, sql, item, cutoff))
+    // in-stock lots skipped: expired before asOf, or expiring before the cutoff (too soon to ship)
+    kill skipArgs set skipArgs = 3, skipArgs(1) = asOfTs, skipArgs(2) = asOfTs, skipArgs(3) = cutoff
+    for i = 1:1:args set skipArgs = skipArgs + 1, skipArgs(skipArgs) = args(i)
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT SUM(CASE WHEN expirationDate < ? THEN 1 ELSE 0 END) AS expired,"
+        _" SUM(CASE WHEN expirationDate >= ? AND expirationDate < ? THEN 1 ELSE 0 END) AS tooSoon"_where, skipArgs...)
     if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
+    do rs.%Next()
+    set skipped = {"expired": (+rs.expired), "tooSoonToShip": (+rs.tooSoon)}
 
-    // how many in-stock lots were skipped as expired or expiring too soon
-    set skipSql = "SELECT COUNT(*) FROM SC_Data.ProductInventory WHERE productId = ? AND quantity > 0 AND expirationDate < ?"
-        _$select(location '= "": " AND siteLocationId = ?", 1: "")
-    set cnt = $select(location '= "": ##class(%SQL.Statement).%ExecDirect(, skipSql, item, cutoff, location),
-        1: ##class(%SQL.Statement).%ExecDirect(, skipSql, item, cutoff))
-    do cnt.%Next()
-
-    set answer = {"item": (item), "asOf": (asOf), "minDays": (+minDays), "shipByCutoff": ($piece(cutoff, " ")), "skippedLots": (+cnt.%GetData(1))}
+    set answer = {"item": (item), "asOf": ($zdate(asOfH, 3)), "minDays": (+minDays), "shipByCutoff": ($piece(cutoff, " ")), "skippedLots": (skipped)}
+    set args = args + 1, args(args) = cutoff
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT TOP 1 %EXACT(uid) AS uid, siteLocationId, quantity, quantityUom, expirationDate"
+        _where_" AND expirationDate >= ? ORDER BY expirationDate, %EXACT(uid)", args...)
+    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
     if 'rs.%Next() {
-        set answer.lot = ""
-        set answer.message = "No in-stock lot of this item expires on or after the cutoff"
+        set answer.reason = "noLotToShip"
+        set answer.error = "No in-stock lot of "_item_" expires on or after "_answer.shipByCutoff_" (asOf + minDays days)"
         quit ..Reply(404, answer)
     }
     set answer.lot = {"lotId": (rs.uid), "location": (rs.siteLocationId), "quantity": (+rs.quantity), "uom": (rs.quantityUom), "expirationDate": (rs.expirationDate)}
