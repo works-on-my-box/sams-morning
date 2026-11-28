@@ -1,31 +1,35 @@
-# Holiday Rush Programming Challenge
+# Holiday Rush: CrunchCo warehouse on Supply Chain Orchestrator
 
-| Path | Contents |
-|---|---|
-| [CONTEST_DESCRIPTION.md](CONTEST_DESCRIPTION.md) | The challenge |
-| [dataset/](dataset/) | CrunchCo sample data
-| [setup.sh](setup.sh) | One-step dev setup |
+**TL;DR.** `./setup.sh` builds InterSystems Supply Chain Orchestrator (SCO) Community Edition with the CrunchCo data already loaded and starts it. Then open http://localhost:52773/api/holidayrush/dashboard.html (user `superuser`, password `SYS`). The four contest tasks are SCO Business KPIs on SCO analytics cubes, a REST API, a humidity feed in the SCO interoperability production that opens SCO issues, and one dashboard.
 
-## Dev setup
+## Install
 
-Requires Docker and git. `--dev` mode also requires Node 22 (via [nvm](https://github.com/nvm-sh/nvm)).
+Requires Docker with Compose and `curl`.
 
 ```bash
-./setup.sh          # SCO Community Edition + SCO Workbench in Docker
-./setup.sh --dev    # SCO Community Edition + SCO Workbench from source
+git clone <this repository> holidayrush && cd holidayrush
+./setup.sh
 ```
 
-The script:
-1. Clones [sco-community-setup-example](https://github.com/intersystems-community/sco-community-setup-example) into `sco-ce-setup/`, or updates it if it's already there, then starts SCO Community Edition on ports `52773` and `1972`.
-2. Clones [SCO Workbench](https://github.com/intersystems-community/sco-workbench) into `sco-workbench/`, or updates it if it's already there.
-3. Creates `sco-workbench/.env` from `.env.example` if it doesn't exist yet.
-4. Starts the Workbench at http://localhost:3000, or, with `--dev`, installs it from source (start it with `npm run dev`, then open http://localhost:4300).
+`setup.sh` runs `docker compose up -d --build` and waits until the API answers. The image is `intersystems/supplychainorchestrator-community:2026.1-1.7.3`; the build compiles the app into the `SC` namespace, loads the 17 CrunchCo CSV files, rebuilds the SCO cubes, deploys the KPIs, creates the web application and adds the humidity feed to the SCO production. Other ports: `WEB_PORT=52774 SUPERSERVER_PORT=1973 ./setup.sh`.
 
-The default `.env` values are SCO user `superuser` with password `SYS` and namespace `SC`. Check that they match your Community Edition instance.
+Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
-To stop everything:
+## The four tasks
 
-```bash
-docker compose -f sco-ce-setup/docker-compose.yml down
-(cd sco-workbench && docker compose down)
-```
+| Task | What it is | Check |
+|---|---|---|
+| 1. Supplier Performance KPI | KPI `SupplierOnTimeDelivery` on the SCO cube `SupplyShipmentCube`: delivered shipments that arrived early or on time against the committed time, by supplier | `curl -s -u superuser:SYS "http://localhost:52773/api/SC/scbi/v1/kpi/values/SupplierOnTimeDelivery?expandDimension=supplier"` |
+| 2. Next-Expiring Lot API | `GET /api/holidayrush/lots/next?item=PART003` returns the in-stock lot that expires next, skipping expired lots and lots that expire within 3 weeks of `asOf` (default: the data snapshot date, 2026-12-11) | `curl -s -u superuser:SYS "http://localhost:52773/api/holidayrush/lots/next?item=PART003"` |
+| 3. Humidity Alerts | Business service `HolidayRush.Humidity.Service` in the SCO production pulls hourly humidity for the warehouse coordinates from [Open-Meteo](https://open-meteo.com) (no key) every hour, the cube `HumidityCube` and the KPI `WarehouseDampHours` count forecast hours at 90% or more, and an SCO issue (category `Humidity`) is opened for the day | `curl -s -u superuser:SYS -X POST "http://localhost:52773/api/holidayrush/humidity/run?replay=sample"` (without `?replay=sample` it uses the live forecast) |
+| 4. Warehouse Dashboard | One page: expiring stock, late store orders, revenue by product, supplier on-time delivery, humidity alerts and the next good lot of every item, all read from SCO KPIs | `curl -s -u superuser:SYS "http://localhost:52773/api/holidayrush/dashboard"`; page: `/api/holidayrush/dashboard.html` |
+
+## Code
+
+- `src/HolidayRush/Data/Loader.cls` — loads the CSV files into the SCO data model (`SC_Data`) with an explicit column map: the CSV headers differ from the SCO column names (`LocationId` → `siteLocationId`, `DeliveryDate` → `actualTimeOfArrival`, …).
+- `src/kpi/*.json` — Business KPI definitions, deployed through the SCO KPI API (`HolidayRush.Setup.LoadKpis`).
+- `src/HolidayRush/Api/Rest.cls` — REST API and the dashboard page.
+- `src/HolidayRush/Humidity/` — humidity feed and the production service; `data/weather/open-meteo-sample.json` — a saved Open-Meteo answer for runs without network.
+- `src/dashboard/workbench-layout.json` — the same KPIs as tiles for the SCO Workbench dashboard page.
+
+Weather data: Open-Meteo, CC BY 4.0. Dataset and contest description: the `sc-developer-contest-setup` template by InterSystems (MIT).

@@ -1,4 +1,5 @@
 sco-workbench/
 sco-ce-setup/
+webgateway/durable/
 .DS_Store
 __pycache__/

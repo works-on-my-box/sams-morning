@@ -1,0 +1,8 @@
+zn "%SYS"
+// the image ships superuser/SYS with "change password at next login"; keep SYS for the local dev instance
+write ##class(Security.Users).UnExpireUserPasswords("*"),!
+zn "SC"
+set sc = $System.OBJ.LoadDir("/opt/holidayrush/src", "ck", .errors, 1)
+if 'sc { write "Compile failed",! do $system.OBJ.DisplayError(sc) do $system.Process.Terminate(, 1) }
+do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
+halt
