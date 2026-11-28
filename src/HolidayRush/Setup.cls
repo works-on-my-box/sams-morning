@@ -9,7 +9,24 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     write "Loading CrunchCo data: ", ##class(HolidayRush.Data.Loader).LoadAll(root_"/dataset"), !
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
+    do ..CreateWebApp()
     quit $$$OK
+}
+
+/// Web application of the Next-Expiring Lot API: /api/holidayrush (password login, like the SCO APIs).
+ClassMethod CreateWebApp()
+{
+    new $namespace
+    set $namespace = "%SYS"
+    set name = "/api/holidayrush"
+    if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
+    set props("NameSpace") = "SC"
+    set props("DispatchClass") = "HolidayRush.Api.Lots"
+    set props("AutheEnabled") = 32
+    set props("Enabled") = 1
+    set props("Description") = "Holiday Rush: next-expiring lot API"
+    set sc = ##class(Security.Applications).Create(name, .props)
+    write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
