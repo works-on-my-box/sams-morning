@@ -3,7 +3,7 @@
 A test file defines run(t) and reports each check with t.check or t.check_map:
   t.csv(name)        rows of dataset/<name> as dicts
   t.get(path)        JSON answer of GET <app><path> (user superuser, password SYS)
-  t.call(path, auth=True)   (HTTP status, JSON answer or text) of GET <app><path>, errors included
+  t.call(path, auth=True, method="GET")   (HTTP status, JSON answer or text) of <method> <app><path>, errors included
   t.check(name, expected, got)
   t.check_map(name, expected, got)   two dicts; a failure names the first keys that differ
 Every check prints "ok: <name>" or "FAIL: <name>: expected ..., got ...".
@@ -40,8 +40,8 @@ class Checks:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.load(r)
 
-    def call(self, path, auth=True):
-        req = urllib.request.Request(APP + path, headers={"Authorization": AUTH} if auth else {})
+    def call(self, path, auth=True, method="GET"):
+        req = urllib.request.Request(APP + path, headers={"Authorization": AUTH} if auth else {}, method=method)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 status, raw = r.status, r.read()

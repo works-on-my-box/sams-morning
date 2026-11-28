@@ -24,6 +24,28 @@ ClassMethod Read(name As %String, expandDimension As %String = "") As %DynamicOb
     quit result
 }
 
+/// Runs the SCO KPI issue step for one KPI, the same code as POST /api/SC/scbi/v1/kpiissues {"kpi": name}
+/// (SCO also runs it every minute): an issue for each record the KPI picks, the issue of a record it no
+/// longer picks closed as noLongerValid. Returns {kpi, totalImpactedRecords, newIssue, existIssue, closedIssue}.
+ClassMethod UpdateIssues(name As %String) As %DynamicObject
+{
+    new %request, %response
+    set %request = ##class(%CSP.Request).%New()
+    set %response = ##class(%CSP.Response).%New()
+    set io = $io, result = "", err = ""
+    open "/dev/null":"W":1
+    use "/dev/null"
+    try {
+        set result = ##class(SC.Core.API.KPI.IssueApiImpl).UpdateKpiIssues({"kpi": (name)})
+    } catch ex {
+        set err = ex
+    }
+    use io
+    close "/dev/null"
+    if $isobject(err) throw err
+    quit result
+}
+
 /// The single (not expanded) value of a KPI, or "" when SCO returned none.
 ClassMethod Value(name As %String) As %Numeric
 {

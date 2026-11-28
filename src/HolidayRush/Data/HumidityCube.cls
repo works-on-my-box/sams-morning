@@ -1,10 +1,10 @@
-/// Analytics cube over the humidity readings; the WarehouseDampHours KPI reads it.
-Class HolidayRush.Data.HumidityCube Extends %DeepSee.CubeDefinition [ DependsOn = HolidayRush.Data.HumidityReading ]
+/// Analytics cube over the hourly humidity readings (SCO data model object HumidityReading).
+Class HolidayRush.Data.HumidityCube Extends %DeepSee.CubeDefinition [ DependsOn = SC.Data.HumidityReading ]
 {
 
 XData Cube [ XMLNamespace = "http://www.intersystems.com/deepsee" ]
 {
-<cube name="HumidityCube" displayName="Warehouse humidity" sourceClass="HolidayRush.Data.HumidityReading" countMeasureName="Hours" countMeasureCaption="Hours">
+<cube name="HumidityCube" displayName="Warehouse humidity" sourceClass="SC.Data.HumidityReading" countMeasureName="Hours" countMeasureCaption="Hours">
   <dimension name="location" displayName="Location" hasAll="false">
     <hierarchy name="H1"><level name="id" displayName="Location" sourceProperty="locationId"/></hierarchy>
   </dimension>
@@ -19,7 +19,7 @@ XData Cube [ XMLNamespace = "http://www.intersystems.com/deepsee" ]
   </dimension>
   <measure name="MaxHumidity" displayName="Max humidity" sourceProperty="relativeHumidity" aggregate="MAX"/>
   <measure name="AvgHumidity" displayName="Average humidity" sourceProperty="relativeHumidity" aggregate="AVG"/>
-  <listing name="Readings" fieldList="locationId,readingTime,relativeHumidity,kind,source"/>
+  <listing name="Readings" fieldList="uid,locationId,readingTime,relativeHumidity,kind,source"/>
 </cube>
 }
 

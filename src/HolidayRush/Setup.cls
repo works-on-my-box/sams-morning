@@ -14,6 +14,26 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     quit $$$OK
 }
 
+/// Adds the custom objects in <var>dir</var> (*.json) to the SCO data model through the SCO data model API
+/// (the same call as POST /api/SC/scmodel/v1/objects and "Add Custom Object" in the SCO Workbench):
+/// SCO generates the class SC.Data.{objectName} and its scdata REST API. An object that exists is kept.
+/// Runs before the app classes compile: the humidity cubes are built on these classes.
+ClassMethod CreateModel(dir As %String)
+{
+    new %response
+    set %response = ##class(%CSP.Response).%New()
+    set rs = ##class(%File).FileSetFunc(dir, "*.json")
+    while rs.%Next() {
+        set body = {}.%FromJSONFile(rs.Name)
+        if ##class(%Dictionary.CompiledClass).%ExistsId("SC.Data."_body.objectName) {
+            write "Data model object ", body.objectName, ": exists", !
+            continue
+        }
+        set result = ##class(SC.Core.API.Data.CustomObjectApiImpl).CreateCustomDataObject(body)
+        write "Data model object ", body.objectName, ": ", $select(##class(%Dictionary.CompiledClass).%ExistsId("SC.Data."_body.objectName): "created", 1: "NOT created "_result.%ToJSON()), !
+    }
+}
+
 /// Adds the humidity feed to the running SCO production (it fetches on start, then hourly).
 ClassMethod AddHumidityService(callInterval As %Integer = 3600)
 {
@@ -53,7 +73,7 @@ ClassMethod CreateWebApp()
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
 ClassMethod BuildCubes()
 {
-    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube" {
+    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
     }

@@ -1,6 +1,7 @@
-/// Humidity Alerts: pulls hourly relative humidity for the warehouse from a weather source,
-/// rebuilds HumidityCube, reads the WarehouseDampHours KPI and opens (or refreshes) an SCO issue
-/// when damp air is forecast.
+/// Humidity Alerts: pulls hourly relative humidity for the warehouse from a weather source into the SCO data
+/// model (objects HumidityReading and HumidityDay), rebuilds the humidity cubes and runs the SCO KPI issue step
+/// for the WarehouseDampHours KPI: SCO raises one issue for each very damp forecast day of the location and
+/// closes the issue of a day that is no longer damp. The feed then writes the day's numbers into the issue.
 /// Weather source: Open-Meteo forecast API (no key; https://open-meteo.com, CC BY 4.0).
 /// Offline: set ^HolidayRush("weatherFile") to a saved Open-Meteo JSON answer to replay it.
 /// Usage: write ##class(HolidayRush.Humidity.Feed).Run()
@@ -9,21 +10,28 @@ Class HolidayRush.Humidity.Feed
 
 Parameter LOCATION = "LOC-WARE-001";
 
-/// Relative humidity, percent, at which an hour counts as very damp (must match the cube band).
+/// Relative humidity, percent, at which an hour counts as very damp.
 Parameter THRESHOLD = 90;
+
+Parameter KPI = "WarehouseDampHours";
 
 ClassMethod Run(locationId As %String = {..#LOCATION}) As %String
 {
     set coords = ""
     &sql(SELECT coordinates INTO :coords FROM SC_Data.Location WHERE uid = :locationId)
     if SQLCODE '= 0 quit "location "_locationId_" not found"
-    set loaded = ..Fetch(locationId, coords, $get(^HolidayRush("weatherFile")))
-    set sc = ##class(%DeepSee.Utils).%BuildCube("HumidityCube", 0, 0)
+    set loaded = ..Fetch(locationId, coords, $get(^HolidayRush("weatherFile")), ..#THRESHOLD)
+    for cube = "HumidityCube", "HumidityDayCube" {
+        set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
+        if $$$ISERR(sc) quit
+    }
+    if $$$ISERR(sc) quit loaded_"; cube build failed: "_$system.Status.GetErrorText(sc)
     quit loaded_"; "_..Evaluate(locationId)
 }
 
-/// Replaces the readings of the location with the last day and the next 3 days, hourly.
-ClassMethod Fetch(locationId As %String, coordinates As %String, replayFile As %String = "") As %String [ Language = python ]
+/// Replaces the hourly readings of the location with the last day and the next 3 days, and writes one
+/// HumidityDay per day with forecast hours (an existing day keeps its record, a day that is gone is removed).
+ClassMethod Fetch(locationId As %String, coordinates As %String, replayFile As %String, threshold As %Integer) As %String [ Language = python ]
 {
 import json, urllib.request, datetime, iris
 lat, lon = [c.strip() for c in coordinates.split(",")]
@@ -45,52 +53,71 @@ if replayFile:
     shift = now.date() - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
     times = [(datetime.datetime.fromisoformat(t) + shift).strftime("%Y-%m-%dT%H:%M") for t in times]
 try:
-    iris.sql.exec("DELETE FROM HolidayRush_Data.HumidityReading WHERE locationId = ?", locationId)
+    iris.sql.exec("DELETE FROM SC_Data.HumidityReading WHERE locationId = ?", locationId)
 except Exception:
     pass  # nothing to delete
-stmt = iris.sql.prepare("INSERT INTO HolidayRush_Data.HumidityReading (locationId, readingTime, relativeHumidity, kind, source) VALUES (?,?,?,?,?)")
+stmt = iris.sql.prepare("INSERT INTO SC_Data.HumidityReading (uid, locationId, readingTime, relativeHumidity, kind, source) VALUES (?,?,?,?,?,?)")
+days = {}
 n = 0
 for t, rh in zip(times, data["hourly"]["relative_humidity_2m"]):
     if rh is None:
         continue
     kind = "forecast" if t > now_local else "observed"
-    stmt.execute(locationId, t.replace("T", " ") + ":00", int(rh), kind, source)
+    stmt.execute(locationId + "-" + t[:13], locationId, t.replace("T", " ") + ":00", int(rh), kind, source)
     n += 1
-return "{} readings from {}".format(n, source)
+    if kind == "forecast":
+        day = days.setdefault(t[:10], {"damp": 0, "first": None, "peak": 0})
+        day["peak"] = max(day["peak"], int(rh))
+        if rh >= threshold:
+            day["damp"] += 1
+            day["first"] = day["first"] or t.replace("T", " ") + ":00"
+upsert = iris.sql.prepare("INSERT OR UPDATE INTO SC_Data.HumidityDay (uid, locationId, forecastDay, veryDampHours, firstDampHour, peakHumidity) VALUES (?,?,CAST(? AS DATE),?,?,?)")
+# None into a timestamp column stops IRIS with <ILLEGAL VALUE>: a day without damp hours sets NULL in SQL
+upsert_dry = iris.sql.prepare("INSERT OR UPDATE INTO SC_Data.HumidityDay (uid, locationId, forecastDay, veryDampHours, firstDampHour, peakHumidity) VALUES (?,?,CAST(? AS DATE),?,NULL,?)")
+uids = []
+for d, v in sorted(days.items()):
+    uid = "HUMIDITY-" + locationId + "-" + d
+    if v["first"]:
+        upsert.execute(uid, locationId, d, v["damp"], v["first"], v["peak"])
+    else:
+        upsert_dry.execute(uid, locationId, d, v["damp"], v["peak"])
+    uids.append(uid)
+for row in list(iris.sql.exec("SELECT uid FROM SC_Data.HumidityDay WHERE locationId = ?", locationId)):
+    if row[0] not in uids:
+        iris.sql.exec("DELETE FROM SC_Data.HumidityDay WHERE uid = ?", row[0])
+return "{} readings from {}, {} forecast days".format(n, source, len(uids))
 }
 
-/// Reads the KPI; when very damp hours are forecast, opens or refreshes one issue per location and day.
+/// Runs the SCO KPI issue step for the KPI, then writes the numbers of each very damp day into its issue.
+/// An issue SCO closed as no longer valid is opened again when its day is very damp again.
 ClassMethod Evaluate(locationId As %String) As %String
 {
-    set hours = +##class(HolidayRush.KpiReader).Value("WarehouseDampHours")
-    if hours = 0 quit "KPI WarehouseDampHours = 0, no issue"
+    set hours = +##class(HolidayRush.KpiReader).Value(..#KPI)
+    set update = ##class(HolidayRush.KpiReader).UpdateIssues(..#KPI)
+    if '$isobject(update) || 'update.%IsDefined("newIssue") quit "KPI "_..#KPI_" = "_hours_"; SCO KPI issue step failed: "_$select($isobject(update): update.%ToJSON(), 1: update)
+    set out = "KPI "_..#KPI_" = "_hours_"; SCO KPI issues: "_update.newIssue_" new, "_update.existIssue_" kept, "_update.closedIssue_" closed"
 
-    // the first very damp forecast hour and the peak, for the issue text
-    set first = "", peak = 0, peakTime = ""
-    &sql(SELECT TOP 1 readingTime INTO :first FROM HolidayRush_Data.HumidityReading
-         WHERE locationId = :locationId AND kind = 'forecast' AND relativeHumidity >= 90 ORDER BY readingTime)
-    &sql(SELECT TOP 1 relativeHumidity, readingTime INTO :peak, :peakTime FROM HolidayRush_Data.HumidityReading
-         WHERE locationId = :locationId AND kind = 'forecast' ORDER BY relativeHumidity DESC, readingTime)
-    set day = $piece(first, " ")
-    set uid = "HUMIDITY-"_locationId_"-"_day
-    // SC.Data.Issue.description holds 128 characters; the details go to issueData
-    set text = $extract("Damp air: "_hours_" h at "_..#THRESHOLD_"%+ humidity from "_$extract(first, 1, 16)_", peak "_peak_"%. Move soft goods away from drafty zones.", 1, 128)
-
-    set id = ""
-    &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :uid)
-    set issue = $select(id '= "": ##class(SC.Data.Issue).%OpenId(id), 1: ##class(SC.Data.Issue).%New())
-    set issue.uid = uid
-    set issue.description = text
-    set issue.issueCategory = "Humidity"
-    set issue.impactedObjectType = "Location"
-    set issue.impactedObjectId = locationId
-    set issue.triggerType = "KPI"
-    set issue.triggerObjectId = "WarehouseDampHours"
-    set issue.source = "HolidayRush"
-    set issue.severity = $select(hours >= 6: 1, 1: 2)
-    set issue.issueData = {"veryDampHours": (hours), "firstHour": (first), "peakHumidity": (peak), "peakTime": (peakTime), "advice": "Move cookies and gingerbread away from the dock doors and check them before packing."}.%ToJSON()
-    set sc = issue.%Save()
-    quit "KPI WarehouseDampHours = "_hours_"; issue "_uid_" "_$select($$$ISERR(sc): $system.Status.GetErrorText(sc), id '= "": "refreshed", 1: "opened")
+    set kpi = ..#KPI
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, %ODBCOUT(forecastDay) AS isoDay, veryDampHours, firstDampHour, peakHumidity"
+        _" FROM SC_Data.HumidityDay WHERE locationId = ? AND veryDampHours > 0 ORDER BY forecastDay", locationId)
+    while rs.%Next() {
+        set id = "", dayUid = rs.uid
+        &sql(SELECT TOP 1 ID INTO :id FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = :kpi AND impactedObjectId = :dayUid ORDER BY ID DESC)
+        if id = "" { set out = out_"; no SCO issue for "_dayUid continue }
+        set issue = ##class(SC.Data.Issue).%OpenId(id)
+        set reopened = (issue.status = "closed") && (issue.resolutionType = "noLongerValid")
+        if reopened set issue.status = "open", issue.resolutionType = "", issue.resolutionUser = "", issue.closeTime = ""
+        set day = $zdate($zdateh(rs.isoDay, 3), 11)_" "_rs.isoDay
+        // SC.Data.Issue.description holds 128 characters; the details go to issueData
+        set issue.description = $extract("Damp air on "_day_": "_rs.veryDampHours_" h at "_..#THRESHOLD_"%+ humidity from "_$extract(rs.firstDampHour, 12, 16)_", peak "_rs.peakHumidity_"%. Move soft goods away from drafty zones.", 1, 128)
+        set issue.issueCategory = "Humidity"
+        set issue.source = "HolidayRush"
+        set issue.severity = $select(rs.veryDampHours >= 6: 1, 1: 2)
+        set issue.issueData = {"locationId": (locationId), "forecastDay": (rs.isoDay), "veryDampHours": (rs.veryDampHours), "firstDampHour": (rs.firstDampHour), "peakHumidity": (rs.peakHumidity), "advice": "Move cookies and gingerbread away from the dock doors and check them before packing."}.%ToJSON()
+        set sc = issue.%Save()
+        set out = out_"; "_dayUid_": issue "_issue.uid_" "_$select($$$ISERR(sc): $system.Status.GetErrorText(sc), reopened: "opened again", 1: "updated")
+    }
+    quit out
 }
 
 }

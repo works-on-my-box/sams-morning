@@ -74,7 +74,8 @@ ClassMethod NextLot() As %Status
 }
 
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now (live Open-Meteo, or the saved
-/// sample answer moved to today) and returns the result with the open humidity issues.
+/// sample answer moved to today) and returns the result, the open humidity issues (one per very damp
+/// forecast day, raised by the SCO KPI issue step) and the state of the feed's host in the SCO production.
 ClassMethod RunHumidity() As %Status
 {
     set replay = $get(%request.Data("replay", 1))
@@ -86,11 +87,20 @@ ClassMethod RunHumidity() As %Status
     }
     if replay = "sample" kill ^HolidayRush("weatherFile")
     set issues = []
-    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, description, severity, status FROM SC_Data.Issue WHERE issueCategory = 'Humidity' AND status = 'open' ORDER BY uid")
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, description, severity, status, triggerObjectId, impactedObjectType, impactedObjectId FROM SC_Data.Issue"
+        _" WHERE issueCategory = 'Humidity' AND status = 'open' ORDER BY impactedObjectId, uid")
     while rs.%Next() {
-        do issues.%Push({"uid": (rs.uid), "description": (rs.description), "severity": (rs.severity), "status": (rs.status)})
+        do issues.%Push({"uid": (rs.uid), "description": (rs.description), "severity": (rs.severity), "status": (rs.status), "kpi": (rs.triggerObjectId), "impactedObjectType": (rs.impactedObjectType), "impactedObjectId": (rs.impactedObjectId)})
     }
-    quit ..Reply(200, {"result": (result), "openHumidityIssues": (issues)})
+    // the host as the production monitor sees it (status OK while the service runs)
+    set host = "HolidayRush.Humidity.Service"
+    set service = {"host": (host), "productionRunning": (''##class(Ens.Director).IsProductionRunning()), "enabled": (''##class(Ens.Director).IsItemEnabled(host)), "status": ""}
+    set stats = ##class(%ResultSet).%New("Ens.Util.Statistics:EnumerateHostStatus")
+    do stats.Execute()
+    while stats.Next() {
+        if stats.Get("Name") = host set service.status = stats.Get("Status"), service.lastActivityUtc = stats.Get("LastActivity")
+    }
+    quit ..Reply(200, {"result": (result), "openHumidityIssues": (issues), "service": (service)})
 }
 
 /// GET /dashboard — the warehouse dashboard numbers, read from the SCO Business KPIs.
