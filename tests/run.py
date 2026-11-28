@@ -72,9 +72,13 @@ def main(names):
             module.run(t)
         except Exception as e:
             t.failed += 1
-            hint = " (is the app running? ./setup.sh)" if isinstance(e, (urllib.error.URLError, OSError)) else ""
+            unreachable = isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError)
+            hint = " (is the app running? ./setup.sh)" if unreachable else ""
+            if isinstance(e, urllib.error.HTTPError):
+                hint = " " + e.read().decode(errors="replace")[:300]
             print("FAIL: {}: stopped with {}: {}{}".format(os.path.basename(path), type(e).__name__, e, hint))
-            traceback.print_exc(limit=2, file=sys.stdout)
+            if not unreachable:
+                traceback.print_exc(limit=2, file=sys.stdout)
     print("{} ok, {} failed".format(t.ok, t.failed))
     return 0 if t.failed == 0 and t.ok > 0 else 1
 
