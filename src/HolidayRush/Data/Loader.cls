@@ -19,6 +19,11 @@ def ts(v):
 def yes(v):
     return 1 if v.strip().upper() in ("YES", "Y", "TRUE", "1") else 0
 
+# supplyShipments.csv has no purchase order column; every shipment delivers one purchase order,
+# named on its lines, so SC_Data.SupplyShipment.purchaseOrder is filled from supplyShipmentLines.csv
+with open(os.path.join(dir, "supplyShipmentLines.csv"), newline="", encoding="utf-8-sig") as f:
+    order_of_shipment = {r["ShipmentId"]: r["OrderId"] for r in csv.DictReader(f)}
+
 # (table, file, [(csv column, SC_Data column, transform)]) in foreign-key order
 PLAN = [
     ("Location", "locations.csv", [("ID", "uid", None), ("Name", "name", None), ("Type", "type", None),
@@ -52,7 +57,8 @@ PLAN = [
     ("PurchaseOrderLine", "purchaseOrderLines.csv", [("ID", "uid", None), ("OrderId", "purchaseOrderId", None),
         ("lineNumber", "lineNumber", None), ("ProductId", "productId", None), ("Quantity", "quantity", None),
         ("UoM", "unitOfMeasure", None), ("Status", "status", None), ("Value", "value", None), ("Currency", "valueCurrency", None)]),
-    ("SupplyShipment", "supplyShipments.csv", [("ID", "uid", None), ("SupplierId", "supplierId", None),
+    ("SupplyShipment", "supplyShipments.csv", [("ID", "uid", None), ("ID", "purchaseOrder", lambda v: order_of_shipment.get(v, "")),
+        ("SupplierId", "supplierId", None),
         ("Status", "status", None), ("CarrierID", "carrierId", None), ("OriginId", "originLocationId", None),
         ("DestinationId", "destinationLocationId", None), ("ShipDate", "actualShipDate", ts),
         ("ETA", "estimatedTimeOfArrival", ts), ("DeliveryDate", "actualTimeOfArrival", ts),

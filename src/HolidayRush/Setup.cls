@@ -53,7 +53,7 @@ ClassMethod CreateWebApp()
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
 ClassMethod BuildCubes()
 {
-    for cube = "SupplyShipmentCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube" {
+    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "SalesOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
     }

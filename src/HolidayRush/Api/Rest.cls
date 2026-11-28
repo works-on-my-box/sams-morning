@@ -97,6 +97,7 @@ ClassMethod Dashboard() As %Status
     set out.kpis.veryDampHoursAhead = ##class(HolidayRush.KpiReader).Value("WarehouseDampHours")
     set out.revenueByProduct = ##class(HolidayRush.KpiReader).Read("RevenueByProduct", "product").values
     set out.supplierOnTime = ##class(HolidayRush.KpiReader).Read("SupplierOnTimeDelivery", "supplier").values
+    set out.supplierLate = ##class(HolidayRush.KpiReader).Read("SupplierLateDeliveries", "supplier").values
     set out.lateOrdersByStore = ##class(HolidayRush.KpiReader).Read("LateSalesOrders", "store").values
     set out.expiringByCategory = ##class(HolidayRush.KpiReader).Read("ExpiringInventoryShare", "category").values
 
@@ -157,7 +158,8 @@ fetch("dashboard").then(r => r.json()).then(d => {
   const t = [["Expiring inventory", k.expiringInventoryPct + "%"], ["Late store orders", fmt(k.lateStoreOrders)], ["Revenue", "$" + fmt(k.revenueUsd)], ["Supplier on-time", k.supplierOnTimePct + "%"], ["Very damp hours ahead", fmt(k.veryDampHoursAhead)]];
   document.getElementById("tiles").innerHTML = t.map(x => "<div class='tile'>" + x[0] + "<b>" + x[1] + "</b></div>").join("");
   document.getElementById("humidity").innerHTML = d.humidityIssues.length ? d.humidityIssues.map(i => "<p class='warn'>" + i.description + "</p>").join("") : "<p>No damp air in the forecast.</p>";
-  rows("suppliers", ["Supplier", "On time %", "Delivered"], d.supplierOnTime.sort((a, b) => a.value - b.value).map(s => [s.label, s.value, s.details.baseValue]));
+  const late = Object.fromEntries(d.supplierLate.map(s => [s.label, s.value]));
+  rows("suppliers", ["Supplier", "On time %", "Late deliveries", "Delivered"], d.supplierOnTime.sort((a, b) => a.value - b.value).map(s => [s.label, s.value, late[s.label], s.details.baseValue]));
   rows("lots", ["Item", "Next good lot expires", "Units too soon to ship"], d.nextLots.map(l => [l.item + " " + (l.name || ""), l.nextGoodLotExpires || "<span class='warn'>none</span>", fmt(l.unitsTooSoonToShip)]));
   rows("revenue", ["Product", "Revenue, $"], d.revenueByProduct.sort((a, b) => b.value - a.value).map(p => [p.label, fmt(p.value)]));
   rows("stores", ["Store", "Late orders"], d.lateOrdersByStore.sort((a, b) => b.value - a.value).map(s => [s.label, s.value]));
