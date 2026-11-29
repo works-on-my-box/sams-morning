@@ -2,8 +2,8 @@
 /// loads the CrunchCo data, rebuilds the SCO cubes and deploys the Business KPI definitions, creates Sam's
 /// user and the web applications of his page, the API and IRIS BI.
 /// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
-/// Sam's password: environment variable SAM_PASSWORD (default holidayrush); the page signs in as Sam by
-/// itself unless DEMO_LOGIN is 0.
+/// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
+/// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
 {
 
@@ -14,15 +14,28 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     write "Loading CrunchCo data: ", ##class(HolidayRush.Data.Loader).LoadAll(root_"/dataset"), !
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
-    set password = $system.Util.GetEnviron("SAM_PASSWORD")
-    if password = "" set password = ..#SAMPASSWORD
-    do ..CreateSam(password)
+    do ..CreateSam(..#SAMPASSWORD)
     do ..CreateWebApp()
     do ..CreatePageApp(root_"/src/web/")
-    do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", password)
+    do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
     do ..AddHumidityService()
     quit $$$OK
+}
+
+/// Sets Sam's password to the environment variable SAM_PASSWORD on the running instance, and the page's
+/// demo login with it unless DEMO_LOGIN is 0. ./setup.sh calls it when SAM_PASSWORD is set, so the password
+/// is not a build argument of the image. Exits with code 1 when the password is not accepted.
+ClassMethod SamPassword()
+{
+    set password = $system.Util.GetEnviron("SAM_PASSWORD")
+    new $namespace
+    set $namespace = "%SYS"
+    set props("Password") = password
+    set sc = $select(password = "": $$$ERROR($$$GeneralError, "SAM_PASSWORD is empty"), 1: ##class(Security.Users).Modify("sam", .props))
+    write "Password of sam: ", $select($$$ISOK(sc): "set", 1: $system.Status.GetErrorText(sc)), !
+    if '$$$ISOK(sc) do $system.Process.Terminate(, 1)
+    do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", password)
 }
 
 /// User sam (Sam, the warehouse manager) with the role HolidayRushSam. The role itself gives no database and

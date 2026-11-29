@@ -3,7 +3,6 @@ services:
     build:
       context: .
       args:
-        SAM_PASSWORD: ${SAM_PASSWORD:-holidayrush}
         DEMO_LOGIN: ${DEMO_LOGIN:-1}
     hostname: sco
     ports:
