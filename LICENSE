@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 InterSystems Corporation
+Copyright (c) 2026 Oleg Naryzhnykh
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+This repository also contains files from two InterSystems projects, each under
+the MIT License with the permission notice above:
+
+- dataset/ and CONTEST_DESCRIPTION.md, from sc-developer-contest-setup
+  (https://github.com/isc-chlangle/sc-developer-contest-setup):
+
+  Copyright (c) 2026 InterSystems Corporation
+
+- webgateway/CSP.conf and webgateway/CSP.ini, from sco-community-setup-example
+  (https://github.com/intersystems-community/sco-community-setup-example);
+  one redirect for the app page is added to CSP.conf:
+
+  Copyright (c) 2026 InterSystems Developer Community

@@ -1,17 +1,19 @@
 # Holiday Rush: CrunchCo warehouse on Supply Chain Orchestrator
 
-**TL;DR.** `./setup.sh` builds InterSystems Supply Chain Orchestrator (SCO) Community Edition with the CrunchCo data already loaded and starts it. Then open http://localhost:52773/holidayrush/ — Sam's page opens without a login window: it signs in as the read-only user `sam` by itself. The four contest tasks are SCO Business KPIs on SCO analytics cubes, a REST API, a humidity feed in the SCO interoperability production that opens SCO issues, and one dashboard.
+**TL;DR.** On a Monday morning in December, Sam, the CrunchCo warehouse manager, opens one page and sees which suppliers deliver late, which lot of each item to pack next, the damp days ahead and how much stock can no longer ship, all computed by InterSystems Supply Chain Orchestrator (SCO): Business KPIs on SCO cubes, a REST API, a humidity feed in the SCO production and SCO issues. Install with Docker only, no keys or logins: `git clone <this repository> holidayrush && cd holidayrush && ./setup.sh` (about 3 minutes once the SCO image is downloaded). Then open http://localhost:52773/holidayrush/ (no login window) and run `./test.sh`, which recomputes every number from the data files and compares it with the app.
 
 ## Install
 
-Requires Docker with Compose and `curl`.
+Requires Docker with Compose, nothing else: no keys, no logins, no local InterSystems installation (the check commands in the table below use `curl`; `./setup.sh` and `./test.sh` do not).
 
 ```bash
 git clone <this repository> holidayrush && cd holidayrush
 ./setup.sh
 ```
 
-`setup.sh` runs `docker compose up -d --build` and waits until the API answers. The image is `intersystems/supplychainorchestrator-community:2026.1-1.7.3`; the build compiles the app into the `SC` namespace, loads the 17 CrunchCo CSV files, rebuilds the SCO cubes, deploys the KPIs, creates the web application and adds the humidity feed to the SCO production. Other ports: `WEB_PORT=52774 SUPERSERVER_PORT=1973 ./setup.sh`.
+`./setup.sh` takes about 3 minutes once the images are downloaded and ends with `Ready.` and the address of Sam's page. The first run also downloads `intersystems/supplychainorchestrator-community:2026.1-1.7.3` (3.9 GB) and the InterSystems Web Gateway (0.3 GB) from containers.intersystems.com without a login: about 3 minutes more on a fast connection.
+
+`setup.sh` runs `docker compose up -d --build` and waits until the API answers. The build adds two custom objects to the SCO data model (`src/model/`), compiles the app into the `SC` namespace, loads the 17 CrunchCo CSV files, rebuilds the SCO cubes and the app cubes, deploys the KPIs, creates Sam's user, the web applications of his page, the API and IRIS BI, loads the IRIS BI dashboard and adds the humidity feed to the SCO production. Other ports: `WEB_PORT=52774 SUPERSERVER_PORT=1973 ./setup.sh`.
 
 Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
@@ -26,14 +28,39 @@ Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
 Sam's user: `sam`, password `holidayrush` (another one: `SAM_PASSWORD=... ./setup.sh`). He reads the page, its API and the IRIS BI dashboards; he cannot use the Management Portal or `/api/atelier` and has no SQL writes. `DEMO_LOGIN=0 ./setup.sh` makes the page start with a login form instead of signing in by itself.
 
-`./test.sh` checks the running app: it computes the expected numbers from `dataset/*.csv` and compares them with the answers of the checks above, one `ok` or `FAIL` line per check, exit code 0 only when all are `ok`; it needs only Docker.
+## Check everything: `./test.sh`
+
+```bash
+./test.sh
+```
+
+`./test.sh` checks the running app: it computes the expected numbers itself, from `dataset/*.csv` for tasks 1, 2 and 4 and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above: one `ok` or `FAIL` line per check (100 checks), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
+
+## Bonus table
+
+| Bonus | Points | Where to see it |
+|---|---|---|
+| Docker Container Usage | 2 | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh` |
 
 ## Code
 
+- `Dockerfile`, `iris.script`, `docker-compose.yml`, `setup.sh` — the build and the one-step install; `webgateway/` — the web gateway configuration.
+- `src/HolidayRush/Setup.cls` — the install steps inside SCO: data model objects, data, cubes, KPIs, Sam's user and roles, web applications, the humidity service in the production.
 - `src/HolidayRush/Data/Loader.cls` — loads the CSV files into the SCO data model (`SC_Data`) with an explicit column map: the CSV headers differ from the SCO column names (`LocationId` → `siteLocationId`, `DeliveryDate` → `actualTimeOfArrival`, …).
-- `src/kpi/*.json` — Business KPI definitions, deployed through the SCO KPI API (`HolidayRush.Setup.LoadKpis`).
-- `src/HolidayRush/Api/Rest.cls` — REST API and the dashboard page.
+- `src/model/*.json` — the custom objects `HumidityReading` and `HumidityDay` of the SCO data model, added through the SCO data model API.
+- `src/HolidayRush/Data/*Cube.cls` — the app cubes, each on an SCO cube or SCO data model object: `SupplierDeliveryCube` (task 1), `WarehouseStockCube` and `StoreOrderCube` (task 4), `HumidityCube` and `HumidityDayCube` (task 3).
+- `src/HolidayRush/AsOf.cls` — "today" of the app (`asOf`) and the rules that depend on it: the status of a lot by the next-expiring lot rule and the lateness of a store order.
+- `src/kpi/*.json` — Business KPI definitions, deployed through the SCO KPI API (`HolidayRush.Setup.LoadKpis`); `src/HolidayRush/KpiReader.cls` — reads KPI values and runs the SCO KPI issue step through the SCO KPI API.
+- `src/HolidayRush/Api/Rest.cls` — REST API: `/lots/next`, `/humidity/run`, `/dashboard`.
 - `src/HolidayRush/Humidity/` — humidity feed and the production service; `data/weather/open-meteo-sample.json` — a saved Open-Meteo answer for runs without network.
+- `src/web/index.html` — Sam's page; `src/bi/HolidayRushWarehouse.xml` — the IRIS BI dashboard and its pivot tables.
 - `src/dashboard/workbench-layout.json` — the same KPIs as tiles for the SCO Workbench dashboard page.
+- `test.sh`, `tests/run.py` (runner and helpers), `tests/test_task*.py` (one file per task).
 
-Weather data: Open-Meteo, CC BY 4.0. Dataset and contest description: the `sc-developer-contest-setup` template by InterSystems (MIT).
+## Acknowledgements and licenses
+
+- The app: MIT, see `LICENSE`.
+- `dataset/` (the CrunchCo data) and `CONTEST_DESCRIPTION.md` come from the contest template [sc-developer-contest-setup](https://openexchange.intersystems.com/package/sc-developer-contest-setup) by InterSystems Corporation, MIT.
+- `webgateway/` comes from [sco-community-setup-example](https://openexchange.intersystems.com/package/sco-community-setup-example) by InterSystems Developer Community, MIT; one redirect for Sam's page is added to `CSP.conf`.
+- Weather data by [Open-Meteo.com](https://open-meteo.com), CC BY 4.0: the live feed and `data/weather/open-meteo-sample.json`.
+- InterSystems Supply Chain Orchestrator Community Edition and the InterSystems Web Gateway are InterSystems container images under their own terms; `./setup.sh` downloads them, they are not part of this repository.
