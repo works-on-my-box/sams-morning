@@ -34,7 +34,7 @@ Sam's user: `sam`, password `holidayrush` (another one: `SAM_PASSWORD=... ./setu
 ./test.sh
 ```
 
-`./test.sh` checks the running app: it computes the expected numbers itself, from `dataset/*.csv` for tasks 1, 2 and 4, for the usable stock count and for the effects of Sam's options, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above: one `ok` or `FAIL` line per check (181 checks), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
+`./test.sh` checks the running app: it computes the expected numbers itself, from `dataset/*.csv` for tasks 1, 2 and 4, for the usable stock count and for the effects of Sam's options, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above: one `ok` or `FAIL` line per check (183 checks), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
 
 ## Bonus table
 
