@@ -34,7 +34,7 @@ Sam's user: `sam`, password `holidayrush` (another one: `SAM_PASSWORD=... ./setu
 ./test.sh
 ```
 
-`./test.sh` checks the running app: it computes the expected numbers itself, from `dataset/*.csv` for tasks 1, 2 and 4 and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above: one `ok` or `FAIL` line per check (100 checks), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
+`./test.sh` checks the running app: it computes the expected numbers itself, from `dataset/*.csv` for tasks 1, 2 and 4 and for the usable stock count, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above: one `ok` or `FAIL` line per check (158 checks), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
 
 ## Bonus table
 
@@ -51,11 +51,12 @@ Sam's user: `sam`, password `holidayrush` (another one: `SAM_PASSWORD=... ./setu
 - `src/HolidayRush/Data/*Cube.cls` — the app cubes, each on an SCO cube or SCO data model object: `SupplierDeliveryCube` (task 1), `WarehouseStockCube` and `StoreOrderCube` (task 4), `HumidityCube` and `HumidityDayCube` (task 3).
 - `src/HolidayRush/AsOf.cls` — "today" of the app (`asOf`) and the rules that depend on it: the status of a lot by the next-expiring lot rule and the lateness of a store order.
 - `src/kpi/*.json` — Business KPI definitions, deployed through the SCO KPI API (`HolidayRush.Setup.LoadKpis`); `src/HolidayRush/KpiReader.cls` — reads KPI values and runs the SCO KPI issue step through the SCO KPI API.
-- `src/HolidayRush/Api/Rest.cls` — REST API: `/lots/next`, `/humidity/run`, `/dashboard`.
+- `src/HolidayRush/Morning/UsableStock.cls` — the usable stock count by date, in Embedded Python over the SCO tables: stock lots by the next-expiring lot rule, shipments in transit on their ETA plus the supplier's usual delay, open purchase orders; store orders first, then the demand plan, through the bill of materials. It gives this week's store orders that wait for shipments in transit, plan baskets that cannot be assembled on their day, lots that will not ship before their ship-by day, and the findings behind them (`GET /api/holidayrush/morning/numbers`).
+- `src/HolidayRush/Api/Rest.cls` — REST API: `/lots/next`, `/humidity/run`, `/dashboard`, `/morning/numbers`.
 - `src/HolidayRush/Humidity/` — humidity feed and the production service; `data/weather/open-meteo-sample.json` — a saved Open-Meteo answer for runs without network.
 - `src/web/index.html` — Sam's page; `src/bi/HolidayRushWarehouse.xml` — the IRIS BI dashboard and its pivot tables.
 - `src/dashboard/workbench-layout.json` — the same KPIs as tiles for the SCO Workbench dashboard page.
-- `test.sh`, `tests/run.py` (runner and helpers), `tests/test_task*.py` (one file per task).
+- `test.sh`, `tests/run.py` (runner and helpers), `tests/test_task*.py` (one file per task), `tests/test_morning_numbers.py` (the usable stock count).
 
 ## Acknowledgements and licenses
 

@@ -1,5 +1,7 @@
 /// Holiday Rush REST API (web application /api/holidayrush, namespace SC, password login).
 /// GET /dashboard — the numbers of Sam's page (/holidayrush/) as JSON.
+/// GET /morning/numbers[?asOf=2026-12-11][&amp;delay=normal|cautious][&amp;partial=0|1][&amp;netting=consume|add][&amp;detail=1] — the
+/// usable stock count by date (HolidayRush.Morning.UsableStock): the three tiers of Sam's morning screen and the findings.
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now (needs the resource HolidayRush_Run, not Sam's).
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
 /// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
@@ -22,6 +24,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/lots/next" Method="GET" Call="NextLot"/>
 <Route Url="/humidity/run" Method="POST" Call="RunHumidity"/>
 <Route Url="/dashboard" Method="GET" Call="Dashboard"/>
+<Route Url="/morning/numbers" Method="GET" Call="MorningNumbers"/>
 </Routes>
 }
 
@@ -155,6 +158,33 @@ ClassMethod Dashboard() As %Status
     set out.humidityIssues = issues
     set out.irisBiDashboard = "/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Warehouse.dashboard"
     quit ..Reply(200, out)
+}
+
+/// GET /morning/numbers — the usable stock count by date for asOf (default: the app's asOf) and the rules:
+/// delay normal (the supplier's median delay) or cautious (its 80th percentile), partial 1 to count the rest of
+/// partly shipped store orders, netting consume or add (open orders inside or on top of the plan), detail 1 for
+/// every order and lot. Errors: 400 bad parameter.
+ClassMethod MorningNumbers() As %Status
+{
+    set asOf = $get(%request.Data("asOf", 1), ##class(HolidayRush.AsOf).Date())
+    if '((asOf ? 4N1"-"2N1"-"2N) && ($zdateh(asOf, 3, , , , , , , -1) '= -1)) quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11"})
+    set delay = $get(%request.Data("delay", 1), "normal")
+    if '$listfind($lb("normal", "cautious"), delay) quit ..Reply(400, {"reason": "badRequest", "error": "delay must be normal or cautious"})
+    set partial = $get(%request.Data("partial", 1), 0)
+    if '$listfind($lb("0", "1"), partial) quit ..Reply(400, {"reason": "badRequest", "error": "partial must be 0 or 1"})
+    set netting = $get(%request.Data("netting", 1), "consume")
+    if '$listfind($lb("consume", "add"), netting) quit ..Reply(400, {"reason": "badRequest", "error": "netting must be consume or add"})
+    set detail = $get(%request.Data("detail", 1), 0)
+    set json = "", error = ""
+    try {
+        set json = ##class(HolidayRush.Morning.UsableStock).Count(asOf, delay, +partial, netting, +detail)
+    } catch ex {
+        set error = ex.DisplayString()
+    }
+    if error '= "" quit ..Reply(500, {"error": (error)})
+    set %response.Status = "200 OK"
+    write json
+    quit $$$OK
 }
 
 /// Exact percentage of a percentage KPI value (SCO rounds its "value" up): 100 * rawValue / baseValue.

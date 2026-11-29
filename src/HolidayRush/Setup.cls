@@ -20,7 +20,16 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
     do ..AddHumidityService()
+    do ..WarmUp()
     quit $$$OK
+}
+
+/// Runs the usable stock count once, so that its SQL queries are prepared in the image and the first
+/// request of Sam's page does not wait for them.
+ClassMethod WarmUp()
+{
+    set json = ##class(HolidayRush.Morning.UsableStock).Count()
+    write "Usable stock count: ", {}.%FromJSON(json).elapsedMs, " ms", !
 }
 
 /// Sets Sam's password to the environment variable SAM_PASSWORD on the running instance, and the page's
@@ -64,8 +73,12 @@ ClassMethod CreateSam(password As %String)
     set sc = ##class(Security.Users).Create("sam", "HolidayRushSam", password, "Sam, warehouse manager", "SC", "", "", 0, 1)
     write "User sam: ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
     set $namespace = "SC"
+    // the tables of the dashboard KPIs and of the usable stock count (HolidayRush.Morning.UsableStock)
     set rs = ##class(%SQL.Statement).%ExecDirect(, "GRANT SELECT ON SC_Data.Product, SC_Data.ProductInventory, SC_Data.Issue,"
-        _" SC_Core_Analytics_KPI.KpiDefinition, SC_Core_Analytics_KPI.DeepseeKpiSpec, SC_Core_Analytics_KPI.KpiDimension TO HolidayRushSam")
+        _" SC_Core_Analytics_KPI.KpiDefinition, SC_Core_Analytics_KPI.DeepseeKpiSpec, SC_Core_Analytics_KPI.KpiDimension,"
+        _" SC_Data.Supplier, SC_Data.Customer, SC_Data.BOM, SC_Data.InventoryThreshold, SC_Data.DemandPlan, SC_Data.PurchaseOrder,"
+        _" SC_Data.PurchaseOrderLine, SC_Data.SupplyShipment, SC_Data.SupplyShipmentLine, SC_Data.SalesOrder, SC_Data.SalesOrderLine,"
+        _" SC_Data.SalesShipmentLine TO HolidayRushSam")
     write "SQL SELECT for HolidayRushSam: ", $select(rs.%SQLCODE = 0: "granted", 1: rs.%Message), !
 }
 
