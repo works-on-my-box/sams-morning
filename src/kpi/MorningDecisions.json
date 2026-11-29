@@ -1,0 +1,23 @@
+{
+  "name": "MorningDecisions",
+  "label": "Baskets behind today's decisions",
+  "description": "Baskets that depend on a decision of Sam's morning page, found by the usable stock count",
+  "type": "DeepSee",
+  "baseObject": "MorningDecision",
+  "status": "Active",
+  "watchingThreshold": 1,
+  "warningThreshold": 100,
+  "issueKpi": true,
+  "defaultIssueSeverity": 1,
+  "analysisService": "HolidayRush.Morning.DecisionAnalysis",
+  "deepseeKpiSpec": {
+    "cube": "MorningDecisionCube",
+    "kpiMeasure": "Baskets",
+    "valueType": "raw",
+    "kpiConditions": ["[state].[H1].[state].&[decide]"],
+    "kpiDimensions": [
+      { "name": "type", "label": "Decision type", "cubeDimension": "[decisionType].[H1].[type]" },
+      { "name": "object", "label": "SCO object", "cubeDimension": "[object].[H1].[id]" }
+    ]
+  }
+}

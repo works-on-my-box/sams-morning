@@ -25,11 +25,11 @@ from datetime import date
 from fractions import Fraction
 
 URL = "/api/holidayrush/morning/numbers?asOf=2026-12-11&delay={}&partial={}&netting={}"
-# name, rules; the first set is the default one and is checked in full
+# name, rules; the first set is the default one (delay=cautious, partial=1, netting=consume) and is checked in full
 RULE_SETS = [
     ("snapshot", {}),
-    ("delay=cautious", {"delay": "cautious"}),
-    ("partial=1", {"partial": 1}),
+    ("delay=normal", {"delay": "normal"}),
+    ("partial=0", {"partial": 0}),
     ("netting=add", {"netting": "add"}),
 ]
 GROUPS = ["week", "waiting", "waitingShipments", "waitingPurchases", "short",
@@ -40,7 +40,7 @@ SHORT_EPS = 1e-6
 FINDING_COMMON = ["type", "kind", "deadline", "deadlineToday", "deadlineByMonday", "baskets"]
 FINDING_FIELDS = {
     1: ["usableOnHand", "lowerThreshold", "upperThreshold", "belowLower", "inTransit", "openPurchases", "firstShortDay",
-        "supplier", "secondSupplier", "leadDays", "orderBy", "orderQtyToUpper"],
+        "supplier", "secondSupplier", "leadDays", "orderBy", "orderQtyToUpper", "unitPrice", "planShortByProduct"],
     2: ["ids", "purchaseOrders", "components", "orders", "stores", "usd"],
     3: ["lots", "units", "usd", "ids"],
     4: ["ids", "orders", "stores", "usd", "fromStock", "short"],
@@ -83,8 +83,12 @@ class Unit:
         self.expiry_day = expiry_day  # stock only
 
 
-def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, netting="consume", horizon="2027-01-31"):
+def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, netting="consume", horizon="2027-01-31",
+            extra=(), daily=None):
+    """extra: new orders (component, quantity, arrival day) added as purchases; daily: a component, for "planDays"
+    (each day: plan baskets short by product of the products made with it, its units they lack, the plan's need of it)."""
     a0, hz = day_no(as_of), day_no(horizon)
+    daily_comp = daily  # the name daily is used below for the plan's daily quantity
 
     # ---- suppliers: allowance and lead time
     order_row = {r["ID"]: r for r in rows("purchaseOrders.csv")}
@@ -132,6 +136,9 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
             arrival = max(a0, day_no(po["RequestedDeliveryDate"]) + allowance[po["SupplierId"]])
             unit = Unit("buy", left, r["OrderId"], r["ProductId"], supplier=po["SupplierId"], from_day=arrival)
             buys[r["ProductId"]].append((arrival, r["OrderId"], r["ID"], unit))
+    for n, (comp, q, arrival) in enumerate(extra):
+        ref, arrival = "new-order-%d" % (n + 1), max(a0, day_no(arrival))
+        buys[comp].append((arrival, ref, "", Unit("buy", float(q), ref, comp, from_day=arrival)))
     supply = {}
     for c in set(stock) | set(ships) | set(buys):
         supply[c] = ([x[2] for x in sorted(stock[c], key=lambda x: x[:2])]
@@ -178,6 +185,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
                     need[c] += left * q
             csd = day_no(r["CommittedShipDate"])
             orders.append({"id": r["ID"], "customer": r["CustomerId"], "value": float(r["OrderValue"]),
+                           "partly": r["Status"].lower() == "partialship",
                            "csd": csd, "ship": max(a0, csd), "baskets": sum(by_product.values()),
                            "by_product": by_product, "need": need,
                            "key": (max(a0, csd), stamp(r["CommittedShipDate"]), stamp(r["PlacedDate"]), r["ID"])})
@@ -220,6 +228,8 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
     plan_products = sorted({p for _, p in demand})
     p_baskets, p_short, p_first = defaultdict(float), defaultdict(float), {}
     c_short, c_first = defaultdict(float), {}
+    c_by = defaultdict(lambda: defaultdict(float))  # component -> product -> plan baskets short for want of it
+    plan_days = {}
     for t in range(a0, hz + 1):
         for p in plan_products:
             w = demand.get((t, p), 0)
@@ -232,6 +242,12 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
                 taken, _ = grab(c, can * bom[p][c], t)
                 for u, n in taken:
                     u.left -= n
+            if daily_comp in bom[p]:
+                pd = plan_days.setdefault(day_str(t), {"short": {}, "shortUnits": 0.0, "need": 0.0})
+                pd["need"] += w * bom[p][daily_comp]
+                if w - can > SHORT_EPS:
+                    pd["short"][p] = w - can
+                    pd["shortUnits"] += (w - can) * bom[p][daily_comp]
             if w - can > SHORT_EPS:
                 p_short[p] += w - can
                 p_first.setdefault(p, day_str(t))
@@ -239,6 +255,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
                     if avail[c] / q < w - SHORT_EPS:
                         c_short[c] += w - can
                         c_first.setdefault(c, day_str(t))
+                        c_by[c][p] += w - can
     total_short = sum(p_short.values())
     first_short = min(p_first.values()) if p_first else None
 
@@ -274,8 +291,10 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
     sunday = monday + 6
 
     def group(items):
+        partly = [o for o in items if o["partly"]]
         return {"orders": len(items), "baskets": round(sum(o["baskets"] for o in items)),
-                "stores": len({o["customer"] for o in items}), "usd": round(sum(o["value"] for o in items), 2)}
+                "stores": len({o["customer"] for o in items}), "usd": round(sum(o["value"] for o in items), 2),
+                "partlyShipped": {"orders": len(partly), "baskets": round(sum(o["baskets"] for o in partly))}}
 
     week = [o for o in orders if monday <= o["csd"] <= sunday]
     before = [o for o in orders if a0 <= o["csd"] < monday]
@@ -322,7 +341,8 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
             usableOnHand=round(on_hand), lowerThreshold=lower, upperThreshold=upper, belowLower=below,
             inTransit=round(in_transit), openPurchases=round(sum(u.orig for u in pool if u.kind == "buy")),
             firstShortDay=c_first.get(c), supplier=supplier, secondSupplier=ranked[1][0] if len(ranked) > 1 else None,
-            leadDays=lead, orderBy=order_by,
+            leadDays=lead, orderBy=order_by, unitPrice=round(price.get(c, 0.0), 4),
+            planShortByProduct={p: round(n) for p, n in sorted(c_by[c].items())},
             orderQtyToUpper=max(0, round(upper - on_hand - in_transit)) if upper is not None else None)
 
     # type 2: orders held by shipments (not short, to be shipped by the end of the week)
@@ -365,7 +385,8 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
         "openOrders": open_orders,
         "plan": {
             "from": as_of, "to": horizon,
-            "baskets": round(sum(p_baskets.values())), "short": round(total_short), "firstShortDay": first_short,
+            "baskets": round(sum(p_baskets.values())), "short": round(total_short), "shortExact": round(total_short, 6),
+            "firstShortDay": first_short,
             "byProduct": {p: {"baskets": round(p_baskets[p]), "short": round(p_short[p]), "firstShortDay": p_first.get(p)}
                           for p in plan_products if p_baskets[p] > 0},
             "byComponent": {c: {"short": round(c_short[c]), "firstShortDay": c_first[c]} for c in sorted(c_first)},
@@ -376,13 +397,14 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="normal", partial=0, ne
                              "shipments": o["shipments"], "purchases": o["purchases"]} for o in orders},
         "lots": lot_out,
         "findings": findings,
+        "planDays": plan_days,
     }
 
 
 def check_rule_set(t, label, rules, rows, full):
     """Checks one rule set against the app; `full` also compares the detail maps (the default rules)."""
     exp = compute(rows, **rules)
-    r = {"delay": "normal", "partial": 0, "netting": "consume"}
+    r = {"delay": "cautious", "partial": 1, "netting": "consume"}
     r.update(rules)
     url = URL.format(r["delay"], r["partial"], r["netting"])
     got = t.get(url + ("&detail=1" if full else ""))

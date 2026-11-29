@@ -1,7 +1,7 @@
 /// Usable stock by date: one count over the SCO tables (SQL) that gives the three tiers of Sam's morning screen
 /// and the findings behind them. What comes in: stock lots from asOf (a lot is usable on a day when it expires
 /// at least minDays days later, the Next-Expiring Lot rule), supply shipments in transit on their ETA plus the
-/// supplier's usual delay (from its delivered shipments, as in the supplier KPI), the rest of the open purchase
+/// supplier's delay (from its delivered shipments, as in the supplier KPI; by default the cautious one), the rest of the open purchase
 /// orders on their requested delivery date plus the same delay. What goes out: the open store orders by ship
 /// date, whole or not at all, before the plan; then the demand plan day by day (DemandPlan.DailyDemand, net of
 /// the open orders of the same plan period), both through the bill of materials. First used first: stock lots by
@@ -10,9 +10,13 @@
 /// baskets that cannot be assembled on their day), "stock" (lots that will not ship before their ship-by day,
 /// expired lots), "findings" (decisions of types 1-4: order now, shipments that hold orders, lots that will not
 /// ship, past-due orders). Usage: write ##class(HolidayRush.Morning.UsableStock).Count()
-/// Rules: asOf (default: the app's asOf), delay "normal" (the supplier's median delay) or "cautious" (its 80th
-/// percentile), partial 1 to count the rest of partly shipped store orders, netting "consume" (the open orders of a
-/// plan period are part of its plan) or "add" (orders on top of the plan).
+/// Rules: asOf (default: the app's asOf), delay "cautious" (default: the supplier's 80th percentile delay) or "normal"
+/// (its median), partial 1 (default: the rest of partly shipped store orders counts; each order group also gives the
+/// partly shipped orders apart) or 0 (orders not started only), netting "consume" (the open orders of a plan period
+/// are part of its plan) or "add" (orders on top of the plan).
+/// What if: extra, a JSON list of new orders [{"comp", "qty", "arrival"}], adds them as purchases arriving on their day;
+/// daily, a component, adds "planDays": for each day the plan baskets short by product of the products made with it,
+/// the component's units they lack ("shortUnits") and the plan's need of it ("need").
 Class HolidayRush.Morning.UsableStock
 {
 
@@ -22,7 +26,7 @@ Parameter MINDAYS = 21;
 /// Last day of the demand plan the count looks at.
 Parameter HORIZON = "2027-01-31";
 
-ClassMethod Count(asOf As %String = "", delay As %String = "normal", partial As %Integer = 0, netting As %String = "consume", detail As %Integer = 0) As %String [ Language = python ]
+ClassMethod Count(asOf As %String = "", delay As %String = "cautious", partial As %Integer = 1, netting As %String = "consume", detail As %Integer = 0, extra As %String = "", daily As %String = "") As %String [ Language = python ]
 {
 import collections, datetime, json, time, iris
 
@@ -36,6 +40,7 @@ horizon = D.date.fromisoformat(iris.cls("HolidayRush.Morning.UsableStock")._GetP
 md = D.timedelta(days=min_days)
 pct = {"normal": (1, 2), "cautious": (4, 5)}[delay]
 partial = int(partial or 0)
+daily_comp = daily or ""
 EPS = 1e-9
 
 
@@ -134,6 +139,11 @@ for l in pol:
              "exp": None, "supplier": p["supplierId"], "eta": str(p["requestedDeliveryDate"])[:10], "committed": None}
         purchases.append(x)
         pool[x["comp"]].append(x)
+for n, e in enumerate(json.loads(extra) if extra else []):
+    q = float(e["qty"])
+    x = {"kind": "po", "comp": e["comp"], "id": "new-order-%d" % (n + 1), "line": "", "qty": q, "left": q,
+         "from": max(as_of, D.date.fromisoformat(e["arrival"])), "exp": None, "supplier": None, "eta": e["arrival"], "committed": None}
+    pool[x["comp"]].append(x)
 order_of_use = {"stock": 0, "shipment": 1, "po": 2}
 for c in pool:
     pool[c].sort(key=lambda x: (order_of_use[x["kind"]], x["exp"] or "", x["from"], x["id"], x.get("line", "")))
@@ -182,6 +192,7 @@ for u in sorted(baskets, key=lambda u: (max(day(so[u]["committedShipDate"]), as_
         for x, q in takes:
             x["left"] -= q
     orders[u] = {"day": t, "committed": day(o["committedShipDate"]), "store": o["customerId"], "usd": num(o["orderValue"]),
+                 "partly": str(o["orderStatus"]).upper() == "PARTIALSHIP",
                  "baskets": sum(baskets[u].values()), "short": short, "takes": [] if short else [(x, q) for x, q in takes if x["kind"] != "stock"]}
     orders[u]["status"] = "short" if short else ("waiting" if orders[u]["takes"] else "fromStock")
 
@@ -209,6 +220,8 @@ limit, limit_first, limit_by = collections.defaultdict(float), {}, collections.d
 by_day = collections.defaultdict(list)
 for (t, p), w in daily.items():
     by_day[t].append(p)
+made_with = {p for p in bom if any(c == daily_comp for c, _ in bom[p])}
+plan_days = {}
 t = as_of
 while t <= horizon:
     for p in sorted(by_day.get(t, [])):
@@ -228,6 +241,12 @@ while t <= horizon:
                 q = min(x["left"], left)
                 x["left"] -= q
                 left -= q
+        if p in made_with:
+            dd = plan_days.setdefault(t.isoformat(), {"short": {}, "need": 0.0})
+            dd["need"] += w * dict(bom[p])[daily_comp]
+            if w - can > 1e-6:
+                dd["short"][p] = w - can
+                dd["shortUnits"] = dd.get("shortUnits", 0.0) + (w - can) * dict(bom[p])[daily_comp]
         if w - can > 1e-6:
             plan_short[p] += w - can
             plan_first.setdefault(p, t)
@@ -263,8 +282,10 @@ sunday = monday + D.timedelta(days=6)
 
 
 def group(us):
+    partly = [u for u in us if orders[u]["partly"]]
     return {"orders": len(us), "baskets": round(sum(orders[u]["baskets"] for u in us)), "stores": len({orders[u]["store"] for u in us}),
-            "usd": round(sum(orders[u]["usd"] for u in us), 2)}
+            "usd": round(sum(orders[u]["usd"] for u in us), 2),
+            "partlyShipped": {"orders": len(partly), "baskets": round(sum(orders[u]["baskets"] for u in partly))}}
 
 
 week = [u for u, x in orders.items() if monday <= x["committed"] <= sunday]
@@ -285,6 +306,7 @@ out["openOrders"] = {
     "pastDueShort": group([u for u in past if orders[u]["status"] == "short"])}
 iso = lambda v: v.isoformat() if v else None
 out["plan"] = {"from": as_of.isoformat(), "to": horizon.isoformat(), "baskets": round(sum(plan_total.values())), "short": round(sum(plan_short.values())),
+               "shortExact": round(sum(plan_short.values()), 6),
                "firstShortDay": iso(min(plan_first.values()) if plan_first else None),
                "byProduct": {p: {"baskets": round(plan_total[p]), "short": round(plan_short[p]), "firstShortDay": iso(plan_first.get(p))} for p in sorted(plan_total)},
                "byComponent": {c: {"short": round(limit[c]), "firstShortDay": iso(limit_first[c])} for c in sorted(limit)}}
@@ -324,7 +346,7 @@ for c in sorted(set(limit) | {c for c in threshold if c in pool}):
              "secondSupplier": sups[1][0] if len(sups) > 1 else None, "leadDays": lead_c, "orderBy": iso(order_by),
              "lateByDays": max(0, (as_of - order_by).days) if order_by else 0,
              "orderQtyToUpper": max(0, round(num(th["quantityUpperThreshold"]) - on_hand - in_transit)) if th else None,
-             "deadline": deadline.isoformat()})
+             "unitPrice": round(price.get(c, 0), 4), "deadline": deadline.isoformat()})
 
 # type 2: shipments that hold store orders due by the end of the week - one finding per supplier
 held = collections.defaultdict(lambda: {"orders": set(), "ship": collections.Counter(), "po": set(), "comps": set()})
@@ -378,6 +400,8 @@ if int(detail or 0):
     out["orders"] = {u: {"shipDay": x["day"].isoformat(), "status": x["status"], "shipments": sorted({s["id"] for s, _ in x["takes"] if s["kind"] == "shipment"}),
                          "purchases": sorted({s["id"] for s, _ in x["takes"] if s["kind"] == "po"})} for u, x in orders.items()}
     out["lots"] = {x["id"]: {"left": round(x["left"], 2), "status": x["status"]} for x in lots}
+if daily_comp:
+    out["planDays"] = plan_days
 out["elapsedMs"] = round((time.perf_counter() - started) * 1000)
 return json.dumps(out)
 }

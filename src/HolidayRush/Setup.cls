@@ -1,6 +1,7 @@
 /// One-step setup of the Holiday Rush application inside the SCO namespace (SC):
 /// loads the CrunchCo data, rebuilds the SCO cubes and deploys the Business KPI definitions, creates Sam's
-/// user and the web applications of his page, the API and IRIS BI.
+/// user and the web applications of his page, the API and IRIS BI, adds the humidity feed and the analysis of Sam's
+/// decisions to the SCO production and opens today's decisions as SCO issues.
 /// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
@@ -19,8 +20,11 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..CreatePageApp(root_"/src/web/")
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
+    do ..CreateScoCaller()
     do ..AddHumidityService()
+    do ..AddDecisionProcess()
     do ..WarmUp()
+    do ..OpenDecisions()
     quit $$$OK
 }
 
@@ -30,6 +34,47 @@ ClassMethod WarmUp()
 {
     set json = ##class(HolidayRush.Morning.UsableStock).Count()
     write "Usable stock count: ", {}.%FromJSON(json).elapsedMs, " ms", !
+}
+
+/// Opens the decisions of Sam's page as SCO issues (the count, the KPI issue step, an analysis for each) and waits
+/// until each analysis waits for Sam.
+ClassMethod OpenDecisions()
+{
+    set result = ##class(HolidayRush.Morning.Decisions).Refresh()
+    write "Morning decisions: ", result.decisions, ", SCO KPI issues: ", $select($isobject(result.kpiIssues): result.kpiIssues.%ToJSON(), 1: result.%ToJSON()), !
+    write "Analyses waiting for Sam after ", ##class(HolidayRush.Morning.Decisions).WaitForAnalyses(), " s", !
+}
+
+/// The issue analysis of Sam's decisions in the SCO production: the business process
+/// HolidayRush.Morning.DecisionAnalysis (the analysis service of the KPI MorningDecisions), the SCO workflow role
+/// HolidayRush.Decisions with Sam as its user, and the queue of issue analyses polled every second instead of 30.
+ClassMethod AddDecisionProcess(queueInterval As %Integer = 1)
+{
+    set role = ##class(HolidayRush.Morning.Decisions).#WORKFLOWROLE
+    set sc = ##class(EnsLib.Workflow.RoleDefinition).CreateRole(role)
+    if '##class(EnsLib.Workflow.UserDefinition).%ExistsId("sam") set sc = ##class(EnsLib.Workflow.UserDefinition).CreateUser("sam", "Sam, warehouse manager")
+    set sc = ##class(EnsLib.Workflow.RoleDefinition).AddUserToRole(role, "sam")
+    write "Workflow role ", role, ", user sam: ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
+    set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
+    set process = ##class(HolidayRush.Morning.Decisions).#PROCESS
+    for i = prod.Items.Count():-1:1 {
+        set item = prod.Items.GetAt(i)
+        if (item.Name = process) || (item.Name = role) do prod.Items.RemoveAt(i) continue
+        if item.Name = "Queue Issue Analysis" {
+            for j = 1:1:item.Settings.Count() {
+                if item.Settings.GetAt(j).Name = "CallInterval" set item.Settings.GetAt(j).Value = queueInterval
+            }
+        }
+    }
+    for name = process, role {
+        set item = ##class(Ens.Config.Item).%New()
+        set item.Name = name, item.ClassName = $select(name = role: "EnsLib.Workflow.Operation", 1: name), item.Enabled = 1, item.PoolSize = 1
+        do prod.Items.Insert(item)
+    }
+    set sc = prod.%Save()
+    if $$$ISOK(sc) set sc = prod.SaveToClass()
+    if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
+    write "Production hosts ", process, " and ", role, ", Queue Issue Analysis every ", queueInterval, " s: ", $select($$$ISOK(sc): "set", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Sets Sam's password to the environment variable SAM_PASSWORD on the running instance, and the page's
@@ -48,7 +93,8 @@ ClassMethod SamPassword()
 }
 
 /// User sam (Sam, the warehouse manager) with the role HolidayRushSam. The role itself gives no database and
-/// no portal: only the resource HolidayRush_App, which opens the API, and SQL SELECT on the tables the API
+/// no portal: only the resources HolidayRush_App, which opens the API, and HolidayRush_Decide (his choices on the
+/// decisions of his page), and SQL SELECT on the tables the API
 /// reads. The rest Sam gets inside two web applications only, as their application roles: HolidayRushAPI in
 /// /api/holidayrush and HolidayRushBI (IRIS BI dashboards, view only) in /csp/holidayrush. No %All, no
 /// %Development, no %Admin, no %Ens_Portal, no SQL INSERT, UPDATE or DELETE.
@@ -56,11 +102,11 @@ ClassMethod CreateSam(password As %String)
 {
     new $namespace
     set $namespace = "%SYS"
-    for res = "HolidayRush_App", "HolidayRush_Run" {
-        if '##class(Security.Resources).Exists(res) do ##class(Security.Resources).Create(res, $case(res, "HolidayRush_App": "Holiday Rush: Sam's page API", : "Holiday Rush: run the humidity feed now"), "")
+    for res = "HolidayRush_App", "HolidayRush_Run", "HolidayRush_Decide" {
+        if '##class(Security.Resources).Exists(res) do ##class(Security.Resources).Create(res, $case(res, "HolidayRush_App": "Holiday Rush: Sam's page API", "HolidayRush_Decide": "Holiday Rush: Sam's decisions on his page", : "Holiday Rush: run the humidity feed and the decisions now"), "")
     }
     // the SCO KPI API and IRIS BI keep their query cache in the SC database: both application roles write there
-    set roles(1) = $lb("HolidayRushSam", "Sam: opens the Holiday Rush API; reads the tables it needs (SQL SELECT)", "HolidayRush_App:U")
+    set roles(1) = $lb("HolidayRushSam", "Sam: opens the Holiday Rush API and decides on his page; reads the tables it needs (SQL SELECT)", "HolidayRush_App:U,HolidayRush_Decide:U")
     set roles(2) = $lb("HolidayRushAPI", "Application role of /api/holidayrush for Sam", "%DB_SC:RW,%DB_IRISTEMP:RW")
     set roles(3) = $lb("HolidayRushBI", "Application role of /csp/holidayrush for Sam: views IRIS BI dashboards", "%DeepSee_Portal:U,%DB_SC:RW,%DB_IRISTEMP:RW")
     for i = 1:1:3 {
@@ -73,12 +119,12 @@ ClassMethod CreateSam(password As %String)
     set sc = ##class(Security.Users).Create("sam", "HolidayRushSam", password, "Sam, warehouse manager", "SC", "", "", 0, 1)
     write "User sam: ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
     set $namespace = "SC"
-    // the tables of the dashboard KPIs and of the usable stock count (HolidayRush.Morning.UsableStock)
+    // the tables of the dashboard KPIs, of the usable stock count (HolidayRush.Morning.UsableStock) and of the decisions
     set rs = ##class(%SQL.Statement).%ExecDirect(, "GRANT SELECT ON SC_Data.Product, SC_Data.ProductInventory, SC_Data.Issue,"
         _" SC_Core_Analytics_KPI.KpiDefinition, SC_Core_Analytics_KPI.DeepseeKpiSpec, SC_Core_Analytics_KPI.KpiDimension,"
         _" SC_Data.Supplier, SC_Data.Customer, SC_Data.BOM, SC_Data.InventoryThreshold, SC_Data.DemandPlan, SC_Data.PurchaseOrder,"
         _" SC_Data.PurchaseOrderLine, SC_Data.SupplyShipment, SC_Data.SupplyShipmentLine, SC_Data.SalesOrder, SC_Data.SalesOrderLine,"
-        _" SC_Data.SalesShipmentLine TO HolidayRushSam")
+        _" SC_Data.SalesShipmentLine, SC_Data.MorningDecision TO HolidayRushSam")
     write "SQL SELECT for HolidayRushSam: ", $select(rs.%SQLCODE = 0: "granted", 1: rs.%Message), !
 }
 
@@ -113,6 +159,33 @@ ClassMethod DemoLogin(on As %Boolean = 1, password As %String = {..#SAMPASSWORD}
     do file.WriteLine("window.HOLIDAYRUSH = "_{"demoLogin": (login)}.%ToJSON()_";")
     set sc = file.%Save()
     write "Demo login: ", $select('$$$ISOK(sc): $system.Status.GetErrorText(sc), on: "on", 1: "off"), !
+}
+
+/// Privileged routine application HolidayRushSCO: the roles SCO gives its own REST API (scbi: SC_SC_API_Analytics and
+/// its application role SC_SC_KPI_Select; scdata: SC_SC_API_CRUD and SC_SC_Dictionary_All) and HolidayRushSCORun,
+/// SQL SELECT on the two production tables SCO reads for the state of an analysis process run (without it the SCO
+/// answer for an issue under analysis is "Error getting status of Custom Business Process run"). They are added only
+/// while HolidayRush.Morning.Decisions calls an SCO API method for Sam's page (Decisions.Sco) and only for a user with
+/// the resource HolidayRush_Decide.
+ClassMethod CreateScoCaller()
+{
+    new $namespace
+    set $namespace = "%SYS"
+    if '##class(Security.Roles).Exists("HolidayRushSCORun") do ##class(Security.Roles).Create("HolidayRushSCORun", "Holiday Rush: reads the state of SCO analysis process runs (SQL SELECT)", "")
+    set $namespace = "SC"
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "GRANT SELECT ON Ens.BusinessProcess, Ens.MessageHeader TO HolidayRushSCORun")
+    write "SQL SELECT for HolidayRushSCORun: ", $select(rs.%SQLCODE >= 0: "granted", 1: rs.%SQLCODE_" "_rs.%Message), !
+    set $namespace = "%SYS"
+    set name = "HolidayRushSCO"
+    if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
+    set props("Type") = 4
+    set props("Routines") = "HolidayRush.Morning.Decisions:SC:1"
+    set props("MatchRoles") = ":SC_SC_API_Analytics:SC_SC_KPI_Select:SC_SC_API_CRUD:SC_SC_Dictionary_All:HolidayRushSCORun"
+    set props("Resource") = "HolidayRush_Decide"
+    set props("Enabled") = 1
+    set props("Description") = "Holiday Rush: the roles of the SCO REST API for the SCO calls of Sam's decisions"
+    set sc = ##class(Security.Applications).Create(name, .props)
+    write "Privileged routine application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Web application of IRIS BI for Sam: /csp/holidayrush (the IRIS login form). Inside it Sam has the
@@ -197,7 +270,7 @@ ClassMethod CreateWebApp()
 /// Rebuilds the SCO cubes the KPIs and the dashboard read from.
 ClassMethod BuildCubes()
 {
-    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "WarehouseStockCube", "SalesOrderCube", "StoreOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube" {
+    for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "WarehouseStockCube", "SalesOrderCube", "StoreOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube", "MorningDecisionCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
     }

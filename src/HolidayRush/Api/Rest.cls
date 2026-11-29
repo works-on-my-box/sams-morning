@@ -1,7 +1,12 @@
 /// Holiday Rush REST API (web application /api/holidayrush, namespace SC, password login).
 /// GET /dashboard — the numbers of Sam's page (/holidayrush/) as JSON.
-/// GET /morning/numbers[?asOf=2026-12-11][&amp;delay=normal|cautious][&amp;partial=0|1][&amp;netting=consume|add][&amp;detail=1] — the
+/// GET /morning/numbers[?asOf=2026-12-11][&amp;delay=cautious|normal][&amp;partial=1|0][&amp;netting=consume|add][&amp;detail=1] — the
 /// usable stock count by date (HolidayRush.Morning.UsableStock): the three tiers of Sam's morning screen and the findings.
+/// GET /morning/decisions — Sam's decisions from their SCO issues (HolidayRush.Morning.Decisions): options with effects,
+/// baskets without a decision and decided, waiting. POST /morning/decide {"issue": uid, "option": "1"} — Sam's choice,
+/// through SCO workflow (needs the resource HolidayRush_Decide). GET /morning/issue/{uid} — the SCO answer for the
+/// issue of a decision, read only. POST /morning/start-over — the decisions open again (HolidayRush_Run, not Sam's).
+/// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now (needs the resource HolidayRush_Run, not Sam's).
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
 /// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
@@ -25,6 +30,11 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/humidity/run" Method="POST" Call="RunHumidity"/>
 <Route Url="/dashboard" Method="GET" Call="Dashboard"/>
 <Route Url="/morning/numbers" Method="GET" Call="MorningNumbers"/>
+<Route Url="/morning/decisions" Method="GET" Call="MorningDecisions"/>
+<Route Url="/morning/decide" Method="POST" Call="MorningDecide"/>
+<Route Url="/morning/issue/:uid" Method="GET" Call="MorningIssue"/>
+<Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
+<Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
 </Routes>
 }
 
@@ -161,16 +171,16 @@ ClassMethod Dashboard() As %Status
 }
 
 /// GET /morning/numbers — the usable stock count by date for asOf (default: the app's asOf) and the rules:
-/// delay normal (the supplier's median delay) or cautious (its 80th percentile), partial 1 to count the rest of
-/// partly shipped store orders, netting consume or add (open orders inside or on top of the plan), detail 1 for
-/// every order and lot. Errors: 400 bad parameter.
+/// delay cautious (default: the supplier's 80th percentile delay) or normal (its median), partial 1 (default: the rest
+/// of partly shipped store orders counts) or 0, netting consume or add (open orders inside or on top of the plan),
+/// detail 1 for every order and lot. Errors: 400 bad parameter.
 ClassMethod MorningNumbers() As %Status
 {
     set asOf = $get(%request.Data("asOf", 1), ##class(HolidayRush.AsOf).Date())
     if '((asOf ? 4N1"-"2N1"-"2N) && ($zdateh(asOf, 3, , , , , , , -1) '= -1)) quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11"})
-    set delay = $get(%request.Data("delay", 1), "normal")
+    set delay = $get(%request.Data("delay", 1), "cautious")
     if '$listfind($lb("normal", "cautious"), delay) quit ..Reply(400, {"reason": "badRequest", "error": "delay must be normal or cautious"})
-    set partial = $get(%request.Data("partial", 1), 0)
+    set partial = $get(%request.Data("partial", 1), 1)
     if '$listfind($lb("0", "1"), partial) quit ..Reply(400, {"reason": "badRequest", "error": "partial must be 0 or 1"})
     set netting = $get(%request.Data("netting", 1), "consume")
     if '$listfind($lb("consume", "add"), netting) quit ..Reply(400, {"reason": "badRequest", "error": "netting must be consume or add"})
@@ -185,6 +195,51 @@ ClassMethod MorningNumbers() As %Status
     set %response.Status = "200 OK"
     write json
     quit $$$OK
+}
+
+/// GET /morning/decisions — the decisions of Sam's page and the strip of numbers, from the SCO issues of the KPI
+/// MorningDecisions.
+ClassMethod MorningDecisions() As %Status
+{
+    quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).List())
+}
+
+/// POST /morning/decide, body {"issue": "<issue uid>", "option": "<option number>"} — Sam's choice for one decision:
+/// SCO workflow takes it, the analysis process closes the issue. 403 without HolidayRush_Decide, 404 not a decision
+/// issue, 409 the issue does not wait for a decision.
+ClassMethod MorningDecide() As %Status
+{
+    set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
+    try {
+        set body = {}.%FromJSON(body)
+    } catch {
+        set body = ""
+    }
+    if '$isobject(body) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
+    set answer = ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option)
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// GET /morning/issue/{uid} — the answer of the SCO data API for the issue of a decision (read only).
+ClassMethod MorningIssue(uid As %String) As %Status
+{
+    set answer = ##class(HolidayRush.Morning.Decisions).Issue(uid)
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// POST /morning/start-over — every decision opens again: SCO closes and deletes the issues of the KPI, the KPI issue
+/// step opens them again with new analyses.
+ClassMethod MorningStartOver() As %Status
+{
+    set answer = ##class(HolidayRush.Morning.Decisions).StartOver()
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// POST /morning/refresh — the usable stock count and the SCO KPI issue step for the decisions now.
+ClassMethod MorningRefresh() As %Status
+{
+    if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Refresh needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
+    quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).Refresh())
 }
 
 /// Exact percentage of a percentage KPI value (SCO rounds its "value" up): 100 * rawValue / baseValue.
@@ -206,7 +261,7 @@ ClassMethod PctList(values As %DynamicArray) As %DynamicArray [ Private ]
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status
 {
-    set %response.Status = $case(code, 200: "200 OK", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", : "500 Internal Server Error")
+    set %response.Status = $case(code, 200: "200 OK", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", 409: "409 Conflict", 504: "504 Gateway Timeout", : "500 Internal Server Error")
     write body.%ToJSON()
     quit $$$OK
 }
