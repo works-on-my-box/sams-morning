@@ -1,7 +1,8 @@
 /// One-step setup of the Holiday Rush application inside the SCO namespace (SC):
-/// loads the CrunchCo data, rebuilds the SCO cubes and deploys the Business KPI definitions, creates Sam's
-/// user and the web applications of his page, the API and IRIS BI, adds the humidity feed and the analysis of Sam's
-/// decisions to the SCO production and opens today's decisions as SCO issues.
+/// loads the CrunchCo data (Monday 14 Dec by default, the contest snapshot of Friday 11 Dec with the environment
+/// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
+/// KPI definitions, creates Sam's user and the web applications of his page, the API and IRIS BI, adds the humidity
+/// feed and the analysis of Sam's decisions to the SCO production and opens today's decisions as SCO issues.
 /// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
@@ -12,7 +13,14 @@ Parameter SAMPASSWORD = "holidayrush";
 
 ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
 {
-    write "Loading CrunchCo data: ", ##class(HolidayRush.Data.Loader).LoadAll(root_"/dataset"), !
+    // the dataset: Monday 14 Dec (dataset-monday/: the contest snapshot after the weekend replay of
+    // tools/weekend_replay.py) by default, the contest snapshot of Friday 11 Dec (dataset/) with DATASET=snapshot
+    set dataset = $system.Util.GetEnviron("DATASET")
+    if '$listfind($lb("", "monday", "snapshot"), dataset) write "DATASET must be monday or snapshot, not ", dataset, ! do $system.Process.Terminate(, 1)
+    set ^HolidayRush("dataset") = $select(dataset = "snapshot": "snapshot", 1: "monday")
+    set ^HolidayRush("asOf") = $parameter("HolidayRush.AsOf", $select(dataset = "snapshot": "SNAPSHOTDATE", 1: "MONDAYDATE"))
+    set loaded = ##class(HolidayRush.Data.Loader).LoadAll(root_$select(dataset = "snapshot": "/dataset", 1: "/dataset-monday"))
+    write "Loading CrunchCo data (", ^HolidayRush("dataset"), ", asOf ", ^HolidayRush("asOf"), "): ", loaded, !
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
     do ..CreateSam(..#SAMPASSWORD)

@@ -1,11 +1,15 @@
 /// "Today" of the app: the day the warehouse numbers are computed for (asOf), not the day the cubes were built.
-/// Default: the date of the contest data snapshot, Friday 2026-12-11. Another day:
-/// do ##class(HolidayRush.AsOf).Set("2026-12-14") — stores it and rebuilds the cubes that depend on it.
+/// HolidayRush.Setup sets it with the dataset it loads: Monday 2026-12-14 (the default dataset, dataset-monday/) or
+/// the date of the contest data snapshot, Friday 2026-12-11 (DATASET=snapshot). Another day:
+/// do ##class(HolidayRush.AsOf).Set("2026-12-15") — stores it and rebuilds the cubes that depend on it.
 /// The day starts at 00:00, as in the Next-Expiring Lot rule.
 Class HolidayRush.AsOf
 {
 
 Parameter SNAPSHOTDATE = "2026-12-11";
+
+/// The day of the default dataset: Monday after the snapshot, after the weekend replay (tools/weekend_replay.py).
+Parameter MONDAYDATE = "2026-12-14";
 
 /// Days before expiry under which a lot is too soon to ship (the Next-Expiring Lot rule).
 Parameter MINDAYS = 21;

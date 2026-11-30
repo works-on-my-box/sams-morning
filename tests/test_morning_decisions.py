@@ -2,7 +2,7 @@
 SCO KPI issue step for the KPI MorningDecisions; the KPI's analysis service puts the options with their effects into
 the issue analysis and waits for Sam's choice through SCO workflow; Sam's "Decide" closes the issue.
 
-The expected decisions and the effect of each option are built here from dataset/*.csv by the count of
+The expected decisions and the effect of each option are built here from the CSV files of the loaded dataset by the count of
 test_morning_numbers (compute), with no code shared with the app: an option's effect is the same count with the
 option's order added on its arrival day. Type 1, order now (a component the plan runs out of): the week an
 order placed today protects starts on its arrival (asOf + the lead time and cautious delay of the supplier with the
@@ -131,8 +131,8 @@ def decisions(t, auth):
 
 def run(t):
     sam = sam_login(t)
-    count = compute(t.csv)
-    as_of = "2026-12-11"
+    as_of = t.as_of
+    count = compute(t.csv, as_of=as_of)
     wanted = {k: f for k, f in count["findings"].items() if f["type"] == 1 and f["baskets"] > 0}
 
     # start over: the issues of the KPI deleted, the KPI issue step opens them again with new analyses

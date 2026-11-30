@@ -13,7 +13,7 @@
 /// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
 /// <var>asOf</var> (expired) or before <var>asOf</var> + <var>minDays</var> days, 00:00 (too soon to ship)
 /// are skipped and counted; of the rest the earliest expiration wins, equal ones by the smaller lot id.
-/// <var>asOf</var> defaults to the app's asOf (HolidayRush.AsOf: the dataset snapshot date, Friday 2026-12-11). Errors: 400 bad or missing
+/// <var>asOf</var> defaults to the app's asOf (HolidayRush.AsOf: Monday 2026-12-14 on the default dataset, Friday 2026-12-11 on the snapshot). Errors: 400 bad or missing
 /// parameter, 404 with reason unknownItem or noLotToShip, 401 without a login.
 Class HolidayRush.Api.Rest Extends %CSP.REST
 {
@@ -123,7 +123,7 @@ ClassMethod Dashboard() As %Status
 {
     set asOf = ##class(HolidayRush.AsOf).Date()
     set asOfH = $zdateh(asOf, 3)
-    set out = {"asOf": (asOf), "kpis": {}}
+    set out = {"asOf": (asOf), "dataset": ($get(^HolidayRush("dataset"))), "kpis": {}}
 
     // % expiring inventory: units in lots that cannot ship on asOf (expired or within 3 weeks of expiry)
     set share = ##class(HolidayRush.KpiReader).Read("ExpiringInventoryShare").values.%Get(0)

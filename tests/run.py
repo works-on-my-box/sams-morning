@@ -1,7 +1,9 @@
 """Runs every tests/test_*.py (in name order) against the running app; ./test.sh starts it.
 
 A test file defines run(t) and reports each check with t.check or t.check_map:
-  t.csv(name)        rows of dataset/<name> as dicts
+  t.csv(name)        rows of <name> as dicts, from the dataset the app loaded: dataset-monday/ (Monday 14 Dec, the
+                     default) or dataset/ (the contest snapshot of Friday 11 Dec, DATASET=snapshot ./setup.sh)
+  t.as_of            the app's asOf, YYYY-MM-DD: 2026-12-14 on Monday, 2026-12-11 on the snapshot
   t.get(path)        JSON answer of GET <app><path> (user superuser, password SYS)
   t.call(path, auth=True, method="GET", body=None)   (HTTP status, JSON answer or text) of <method> <app><path>,
                      errors included; auth: True superuser, False no login, or (user, password); body: sent as JSON
@@ -25,15 +27,28 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the web gateway of the compose project; README checks use the same paths on http://localhost:52773
 APP = os.environ.get("APP_URL", "http://webgateway")
 AUTH = "Basic " + base64.b64encode(b"superuser:SYS").decode()
+FOLDERS = {"monday": "dataset-monday", "snapshot": "dataset"}
 
 
 class Checks:
     def __init__(self):
         self.ok = 0
         self.failed = 0
+        self._loaded = None
+
+    def loaded(self):
+        """(folder, asOf) of the dataset the app loaded, from GET /api/holidayrush/dashboard."""
+        if self._loaded is None:
+            d = self.get("/api/holidayrush/dashboard")
+            self._loaded = (FOLDERS[d["dataset"]], d["asOf"])
+        return self._loaded
+
+    @property
+    def as_of(self):
+        return self.loaded()[1]
 
     def csv(self, name):
-        with open(os.path.join(ROOT, "dataset", name), newline="", encoding="utf-8-sig") as f:
+        with open(os.path.join(ROOT, self.loaded()[0], name), newline="", encoding="utf-8-sig") as f:
             return list(csv.DictReader(f))
 
     def get(self, path):
@@ -99,7 +114,7 @@ def main(names):
             print("FAIL: {}: stopped with {}: {}{}".format(os.path.basename(path), type(e).__name__, e, hint))
             if not unreachable:
                 traceback.print_exc(limit=2, file=sys.stdout)
-    print("{} ok, {} failed".format(t.ok, t.failed))
+    print("{} ok, {} failed{}".format(t.ok, t.failed, ", dataset {}/ (asOf {})".format(*t._loaded) if t._loaded else ""))
     return 0 if t.failed == 0 and t.ok > 0 else 1
 
 

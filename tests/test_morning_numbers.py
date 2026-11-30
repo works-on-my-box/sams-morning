@@ -1,4 +1,4 @@
-"""C1, the morning numbers: GET /api/holidayrush/morning/numbers recomputed from dataset/*.csv by separate code.
+"""C1, the morning numbers: GET /api/holidayrush/morning/numbers recomputed from the CSV files by separate code.
 
 The expected answer is built here from the CSV files only (compute below), with no code shared with the app.
 The rule, in short: every component has a supply pool (stock lots, in-transit shipment lines, open purchase
@@ -24,7 +24,7 @@ from collections import defaultdict
 from datetime import date
 from fractions import Fraction
 
-URL = "/api/holidayrush/morning/numbers?asOf=2026-12-11&delay={}&partial={}&netting={}"
+URL = "/api/holidayrush/morning/numbers?asOf={}&delay={}&partial={}&netting={}"
 # name, rules; the first set is the default one (delay=cautious, partial=1, netting=consume) and is checked in full
 RULE_SETS = [
     ("snapshot", {}),
@@ -403,10 +403,10 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
 
 def check_rule_set(t, label, rules, rows, full):
     """Checks one rule set against the app; `full` also compares the detail maps (the default rules)."""
-    exp = compute(rows, **rules)
+    exp = compute(rows, as_of=t.as_of, **rules)
     r = {"delay": "cautious", "partial": 1, "netting": "consume"}
     r.update(rules)
-    url = URL.format(r["delay"], r["partial"], r["netting"])
+    url = URL.format(t.as_of, r["delay"], r["partial"], r["netting"])
     got = t.get(url + ("&detail=1" if full else ""))
     name = "C1 morning numbers, {}: ".format(label)
     for g in GROUPS if full else ["week", "waiting", "short", "pastDue"]:
