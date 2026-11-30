@@ -6,6 +6,9 @@ services:
         DEMO_LOGIN: ${DEMO_LOGIN:-1}
         DATASET: ${DATASET:-monday}
     hostname: sco
+    environment:
+      # minutes without a visitor's action after which Sam's page starts over by itself (0: never; the demo uses 10)
+      - DEMO_RESET_MINUTES=${DEMO_RESET_MINUTES:-0}
     ports:
       - "${SUPERSERVER_PORT:-1972}:1972"
 

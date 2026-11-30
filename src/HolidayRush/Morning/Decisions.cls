@@ -6,7 +6,8 @@
 /// POST /api/SC/scbi/v1/completeissueworkflow); the process then closes the issue, and Decide writes Sam as its
 /// resolution user (SCO workflow does not record who completed the task). Every SCO call goes through the named calls
 /// of HolidayRush.Morning.ScoCalls.
-/// Decision type 1, order now: a component the plan runs out of.
+/// Decision types: 1, order now (a component the plan runs out of); 3, lots that will not ship (four rows: ship-by day
+/// this week, later, already past it, expired); 4, store orders past their ship date (one row).
 Class HolidayRush.Morning.Decisions
 {
 
@@ -36,6 +37,7 @@ ClassMethod SetPriority(value As %String) As %DynamicArray
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Setting the rules needs the resource HolidayRush_Decide"}]
     if $isobject(value) || '$listfind($lb("customer first", "cheapest"), value) quit [400, {"reason": "badRequest", "error": "priority is customer first or cheapest"}]
     set ^HolidayRush("rules", "priority") = value
+    do ##class(HolidayRush.Morning.Keeper).Touch()
     quit [200, {"priority": (value)}]
 }
 
@@ -44,18 +46,17 @@ ClassMethod SetPriority(value As %String) As %DynamicArray
 /// Returns {decisions, kpiIssues, analyses}.
 ClassMethod Refresh() As %DynamicObject
 {
-    set count = {}.%FromJSON(##class(HolidayRush.Morning.UsableStock).Count())
+    set records = {}.%FromJSON(..Records())
     // the records are written by this code only (embedded SQL): Sam himself has no SQL writes
     set keys = "", error = ""
-    set iter = count.findings.%GetIterator()
+    set iter = records.%GetIterator()
     while iter.%GetNext(, .f) {
-        // type 1 with baskets at stake; a component below its threshold that the plan still covers is only watched
-        continue:(f.type '= 1)||(f.baskets <= 0)
-        set uid = f.key, type = f.type, object = f.object, id = f.id, label = f.id_" "_f.name, baskets = f.baskets, deadline = $zdateh(f.deadline, 3)
-        &sql(INSERT OR UPDATE INTO SC_Data.MorningDecision (uid, decisionType, objectType, objectId, label, baskets, basis, deadline, state)
-            VALUES (:uid, :type, :object, :id, :label, :baskets, 'plan', :deadline, 'decide'))
+        set uid = f.uid, type = f.type, object = f.objectType, id = f.objectId, label = f.label, baskets = f.baskets, basis = f.basis,
+            deadline = $zdateh(f.deadline, 3), usd = f.usd
+        &sql(INSERT OR UPDATE INTO SC_Data.MorningDecision (uid, decisionType, objectType, objectId, label, baskets, basis, deadline, usd, state)
+            VALUES (:uid, :type, :object, :id, :label, :baskets, :basis, :deadline, :usd, 'decide'))
         if SQLCODE < 0 set error = "MorningDecision "_uid_": SQLCODE "_SQLCODE_" "_$get(%msg) quit
-        set keys = keys_$lb(f.key)
+        set keys = keys_$lb(f.uid)
     }
     if error '= "" quit {"error": (error)}
     &sql(DECLARE gone CURSOR FOR SELECT uid INTO :uid FROM SC_Data.MorningDecision WHERE state = 'decide')
@@ -73,9 +74,18 @@ ClassMethod Refresh() As %DynamicObject
     }
     set sc = ##class(HolidayRush.Morning.ScoCalls).BuildCube()
     if $$$ISERR(sc) quit {"error": ("cube MorningDecisionCube: "_$system.Status.GetErrorText(sc))}
-    // the SCO KPI issue step, the same code as POST /api/SC/scbi/v1/kpiissues (SCO also runs it every minute)
+    set out = ..OpenIssues()
+    set out.decisions = $listlength(keys)
+    quit out
+}
+
+/// The SCO KPI issue step for the decisions as they are (the same code as POST /api/SC/scbi/v1/kpiissues; SCO also runs
+/// it every minute): an issue for each decision without an open one; then an analysis for each open issue without one.
+/// Returns {kpiIssues, analyses}.
+ClassMethod OpenIssues() As %DynamicObject
+{
     set update = ##class(HolidayRush.Morning.ScoCalls).KpiStep()
-    set out = {"decisions": ($listlength(keys)), "kpiIssues": (update), "analyses": []}
+    set out = {"kpiIssues": (update), "analyses": []}
     // the issue analysis: SCO's own task (every minute) runs the KPI's analysis service for the issues it opens itself;
     // an issue opened here, or one whose analysis failed, gets one now (the analysis process writes the text of the
     // issue: Refresh does not save issues, so it cannot undo what the process saved)
@@ -125,10 +135,17 @@ ClassMethod AnalysisStatus(sco As %DynamicObject) As %String
 /// without a decision and decided, waiting.
 ClassMethod List() As %DynamicObject
 {
-    set out = {"priority": (..Priority()), "decisions": [], "strip": {"decisions": 0, "made": 0, "withoutDecision": {"baskets": 0, "orders": 0, "plan": 0}, "decidedWaiting": {"baskets": 0}, "tooLateToday": {"baskets": 0}}}
+    set out = {"state": (##class(HolidayRush.Morning.Keeper).State()), "lastStartOverSeconds": (##class(HolidayRush.Morning.Keeper).LastResetSeconds()),
+        "priority": (..Priority()), "decisions": [],
+        "strip": {"decisions": 0, "made": 0, "withoutDecision": {"baskets": 0, "orders": 0, "plan": 0}, "decidedWaiting": {"baskets": 0, "coveredToday": 0, "nextOrderBy": null}, "tooLateToday": {"baskets": 0}}}
+    // the list in two groups: due by the Sunday of the screen's week (today and past due included), then later; inside a
+    // group, baskets, then dollars
+    set a0 = $zdateh(##class(HolidayRush.AsOf).Date(), 3), weekday = ($zdate(a0, 10) + 6) # 7
+    set sunday = a0 + ((7 - weekday) # 7) + 6, day = $zdate(sunday, 2)
+    set out.sortRule = "Sorted: due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first, then baskets, then dollars"
     set kpi = ..#KPI
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.ID, i.uid,"
-        _" d.uid AS decision, d.decisionType, d.objectType, d.objectId, d.label, d.baskets, d.basis, %ODBCOUT(d.deadline) AS deadline"
+        _" d.uid AS decision, d.decisionType, d.objectType, d.objectId, d.label, d.baskets, d.basis, %ODBCOUT(d.deadline) AS deadline, d.usd"
         _" FROM SC_Data.MorningDecision d JOIN SC_Data.Issue i ON i.impactedObjectId = d.uid AND i.triggerType = 'KPI' AND i.triggerObjectId = ?"
         _" WHERE d.state = 'decide' ORDER BY d.deadline, d.baskets DESC, d.uid, i.ID DESC", kpi)
     if rs.%SQLCODE < 0 quit {"error": (rs.%Message)}
@@ -145,7 +162,8 @@ ClassMethod List() As %DynamicObject
         set status = sco.status
         set decided = (mark = "") && (status = "closed") && (sco.resolutionType = "bpl") && (sco.resolutionUser '= "")
         set row = {"decision": (rs.decision), "type": (+rs.decisionType), "object": (rs.objectType), "id": (rs.objectId), "label": (rs.label),
-            "baskets": (+rs.baskets), "basis": (rs.basis), "deadline": (rs.deadline), "issue": (rs.uid), "issueStatus": (status),
+            "baskets": (+rs.baskets), "usd": (+rs.usd), "basis": (rs.basis), "deadline": (rs.deadline), "group": ($select($zdateh(rs.deadline, 3) <= sunday: "by Sunday", 1: "later")),
+            "deadlineToday": ($zdateh(rs.deadline, 3) <= a0), "issue": (rs.uid), "issueStatus": (status),
             "state": ($select(decided: "decided", mark '= "": "deciding", status = "closed": "closed", 1: "open")), "options": []}
         if mark '= "" set row.deciding = {"option": ($list(mark, 1)), "user": ($list(mark, 2)), "seconds": (+$fnumber(..Now() - $list(mark, 3), "", 1))}
         set a = sco.latestAnalysis
@@ -163,16 +181,45 @@ ClassMethod List() As %DynamicObject
             }
         }
         if decided set row.decided = {"option": ($select($isobject(a): a.actionTaken, 1: "")), "user": (sco.resolutionUser), "note": (sco.resolutionNote)}
-        do out.decisions.%Push(row)
+        set sorted($select(row.group = "by Sunday": 0, 1: 1), -row.baskets, -row.usd, row.type_" "_rs.decision) = row
         set out.strip.decisions = out.strip.decisions + 1
         if decided || (mark '= "") {
             set out.strip.made = out.strip.made + 1
             set out.strip.decidedWaiting.baskets = out.strip.decidedWaiting.baskets + rs.baskets
+            // the caption of decided, waiting: what today's choices close and the earliest next order they leave
+            set chosen = $select(decided: row.decided.option, 1: row.deciding.option), iter = row.options.%GetIterator()
+            while iter.%GetNext(, .o) {
+                continue:((o.option '= chosen) || '$isobject(o.effect))
+                set out.strip.decidedWaiting.coveredToday = out.strip.decidedWaiting.coveredToday + o.effect.closes
+                set next = o.effect.nextOrderBy, was = out.strip.decidedWaiting.nextOrderBy
+                if (next '= "") && ((was = "") || (was ] next)) set out.strip.decidedWaiting.nextOrderBy = next
+            }
         } elseif status '= "closed" {
             set out.strip.withoutDecision.baskets = out.strip.withoutDecision.baskets + rs.baskets
             do out.strip.withoutDecision.%Set(rs.basis, out.strip.withoutDecision.%Get(rs.basis) + rs.baskets)
         }
         if $isobject(row.analysis) && $isobject(row.analysis.data) set out.strip.tooLateToday.baskets = out.strip.tooLateToday.baskets + row.analysis.data.cantSave
+    }
+    set k1 = ""
+    for {
+        set k1 = $order(sorted(k1))
+        quit:(k1 = "")
+        set k2 = ""
+        for {
+            set k2 = $order(sorted(k1, k2))
+            quit:(k2 = "")
+            set k3 = ""
+            for {
+                set k3 = $order(sorted(k1, k2, k3))
+                quit:(k3 = "")
+                set k4 = ""
+                for {
+                    set k4 = $order(sorted(k1, k2, k3, k4), 1, row)
+                    quit:(k4 = "")
+                    do out.decisions.%Push(row)
+                }
+            }
+        }
     }
     quit out
 }
@@ -191,6 +238,8 @@ ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
+    if ##class(HolidayRush.Morning.Keeper).State() = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
+    do ##class(HolidayRush.Morning.Keeper).Touch()
     // one Decide per issue at a time: the lock is held until SCO has confirmed
     lock +^HolidayRush("deciding", issueUid):0
     if '$test quit [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
@@ -256,13 +305,23 @@ ClassMethod Now() As %Numeric
     quit $piece(ts, ",") * 86400 + $piece(ts, ",", 2)
 }
 
-/// Start over: SCO closes every issue of the KPI that is not closed (its workflow task is cancelled) and deletes the
-/// issues of the KPI; the rules go back to their defaults; then Refresh opens the issues again with new analyses.
-/// Needs the resource HolidayRush_Run (the SCO KPI issue step does not run for Sam, even with the roles of the SCO
-/// REST API).
+/// Start over for Sam: a request to the keeper of the state (HolidayRush.Morning.Keeper), which alone runs the SCO KPI
+/// issue step; this call does not call SCO. Requests while a start over runs are one. Needs the resource
+/// HolidayRush_Decide. Returns [202, {"state": "resetting"}].
 ClassMethod StartOver() As %DynamicArray
 {
-    if '$system.Security.Check("HolidayRush_Run", "USE") quit [403, {"error": "Start over needs the resource HolidayRush_Run (superuser has it; Sam decides only)"}]
+    if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Start over needs the resource HolidayRush_Decide"}]
+    do ##class(HolidayRush.Morning.Keeper).Request()
+    quit [202, {"state": "resetting"}]
+}
+
+/// Full reset: SCO closes every issue of the KPI that is not closed (its workflow task is cancelled, about 5 s each) and
+/// deletes the issues of the KPI; the rules go back to their defaults; then Refresh opens the issues again with new
+/// analyses. For the install and the checks: it needs the resource HolidayRush_Run (the SCO KPI issue step does not run
+/// for Sam, even with the roles of the SCO REST API).
+ClassMethod FullReset() As %DynamicArray
+{
+    if '$system.Security.Check("HolidayRush_Run", "USE") quit [403, {"error": "The full reset needs the resource HolidayRush_Run (superuser has it; Sam starts over through the keeper)"}]
     set kpi = ..#KPI, uids = ""
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, status FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ?", kpi)
     while rs.%Next() {
@@ -270,8 +329,9 @@ ClassMethod StartOver() As %DynamicArray
         set uids = uids_$lb(rs.uid)
     }
     for i = 1:1:$listlength(uids) do ##class(HolidayRush.Morning.ScoCalls).Delete($list(uids, i))
-    // the rules back to their defaults
+    // the rules back to their defaults, the page's state with them
     kill ^HolidayRush("rules")
+    do ##class(HolidayRush.Morning.Keeper).Clear()
     quit [200, {"deleted": ($listlength(uids)), "refresh": (..Refresh())}]
 }
 
@@ -288,7 +348,13 @@ ClassMethod Issue(issueUid As %String) As %DynamicArray
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
-    quit [200, (##class(HolidayRush.Morning.ScoCalls).Issue(issueUid))]
+    // while a Decide waits for SCO, SCO answers for the issue only once it has closed it: the answer SCO gave when Sam
+    // decided, with the deciding mark
+    set mark = ..Deciding(issueUid)
+    quit:(mark = "") [200, (##class(HolidayRush.Morning.ScoCalls).Issue(issueUid))]
+    set answer = {}.%FromJSON($list(mark, 4))
+    set answer.deciding = {"option": ($list(mark, 1)), "user": ($list(mark, 2)), "seconds": (+$fnumber(..Now() - $list(mark, 3), "", 1))}
+    quit [200, (answer)]
 }
 
 /// The options of a decision (its key, e.g. 1-PART008) with their effects, for the issue analysis. Each effect is a
@@ -310,6 +376,10 @@ me = iris.cls("HolidayRush.Morning.Decisions")
 count = iris.cls("HolidayRush.Morning.UsableStock")
 window = int(me._GetParameter("WINDOWDAYS"))
 kind, _, comp = key.partition("-")
+if kind == "3":
+    return me.LotOptions(key)
+if kind == "4":
+    return me.PastDueOptions(key)
 if kind != "1":
     return json.dumps({"error": "no options for decision " + key})
 base = json.loads(count.Count("", "cautious", 1, "consume", 0, "", comp))
@@ -484,6 +554,209 @@ if long:
     return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
 return json.dumps({"key": key, "issueDescription": title[:128], "severity": 3 if f["deadlineToday"] else 2, "urgency": 3 if f["deadlineToday"] else 1,
                    "rootCause": why, "impact": impact, "recommendation": recommendation, "supportingData": data, "options": options})
+}
+
+/// The decision records of the count (JSON list for Refresh): type 1 with baskets at stake (a component below its
+/// threshold that the plan still covers is only watched); type 3 in four rows (LotRows); type 4 in one row.
+ClassMethod Records() As %String [ Language = python ]
+{
+import json, iris
+
+me = iris.cls("HolidayRush.Morning.Decisions")
+c = json.loads(iris.cls("HolidayRush.Morning.UsableStock").Count("", "cautious", 1, "consume", 2))
+out = []
+for f in c["findings"]:
+    if f["type"] == 1 and f["baskets"] > 0:
+        out.append({"uid": f["key"], "type": 1, "objectType": "Product", "objectId": f["id"], "label": f["id"] + " " + f["name"],
+                    "baskets": f["baskets"], "basis": "plan", "deadline": f["deadline"], "usd": 0})
+    elif f["type"] == 4:
+        out.append({"uid": f["key"], "type": 4, "objectType": "SalesOrder", "objectId": "pastDue",
+                    "label": "{} store orders past their ship date".format(f["orders"]), "baskets": f["baskets"], "basis": "orders",
+                    "deadline": f["deadline"], "usd": f["usd"]})
+rows = json.loads(me.LotRows(json.dumps({"asOf": c["asOf"], "lotsExact": c["lotsExact"], "price": c["price"]})))
+for key, r in rows.items():
+    out.append({"uid": key, "type": 3, "objectType": "ProductInventory", "objectId": key[2:], "label": r["name"], "baskets": 0,
+                "basis": "stock", "deadline": r["deadline"], "usd": r["usd"]})
+return json.dumps(out)
+}
+
+/// The four rows of type 3 from the lots of the count (JSON {asOf, lotsExact, price}): lots that will not ship before
+/// their ship-by day, the day this week (to the Sunday of the screen's week) or later; lots already past it; expired
+/// lots. Each row: its lots, units and dollars at the purchase price, its first ship-by day and its deadline.
+ClassMethod LotRows(count As %String) As %String [ Language = python ]
+{
+import datetime as D, json
+
+c = json.loads(count)
+as_of = D.date.fromisoformat(c["asOf"])
+sunday = (as_of + D.timedelta(days=(7 - as_of.weekday()) % 7 + 6)).isoformat()
+lots, price = c["lotsExact"], c["price"]
+rows = [("3-boundaryThisWeek", "Lots that will not ship, ship-by day this week", lambda x: x["status"] == "wontMakeIt" and x["boundary"] <= sunday),
+        ("3-boundaryLater", "Lots that will not ship, ship-by day later", lambda x: x["status"] == "wontMakeIt" and x["boundary"] > sunday),
+        ("3-pastBoundary", "Lots past their ship-by day", lambda x: x["status"] == "pastBoundary"),
+        ("3-expired", "Expired lots", lambda x: x["status"] == "expired")]
+out = {}
+for key, name, pick in rows:
+    ids = sorted(i for i, x in lots.items() if pick(x))
+    if not ids:
+        continue
+    first = min(lots[i]["boundary"] for i in ids)
+    out[key] = {"name": name, "ids": ids, "lots": len(ids), "units": round(sum(lots[i]["left"] for i in ids)),
+                "usd": round(sum(lots[i]["left"] * price.get(lots[i]["comp"], 0) for i in ids), 2),
+                "items": sorted({lots[i]["comp"] for i in ids}), "firstBoundary": first,
+                "deadline": max(as_of.isoformat(), first) if key in ("3-boundaryThisWeek", "3-boundaryLater") else as_of.isoformat()}
+return json.dumps(out)
+}
+
+/// The options of a type 3 row with their effects, in units and dollars at the purchase price: keep (nothing ships, the
+/// row stays), write off (the row goes today), offer to stores that take 14 days of shelf life (the rule's 21 minus a
+/// week) - a what-if of the count with those lots usable 7 days longer: what more leaves the whole warehouse (they take
+/// the place of other lots), what leaves from the row's own lots, the plan baskets it closes. Two options a row: before
+/// the ship-by day keep / offer; past it write off / offer; expired write off / keep. Recommended: customer first - more
+/// plan baskets, then fewer dollars that do not leave; cheapest - fewer such dollars, then more baskets; else option 1.
+ClassMethod LotOptions(key As %String) As %String [ Language = python ]
+{
+import datetime as D, json, math, iris
+
+me = iris.cls("HolidayRush.Morning.Decisions")
+count = iris.cls("HolidayRush.Morning.UsableStock")
+base = json.loads(count.Count("", "cautious", 1, "consume", 2))
+rows = json.loads(me.LotRows(json.dumps({"asOf": base["asOf"], "lotsExact": base["lotsExact"], "price": base["price"]})))
+r = rows.get(key)
+if not r:
+    return json.dumps({"error": "the count finds no decision " + key})
+as_of = D.date.fromisoformat(base["asOf"])
+lots, price = base["lotsExact"], base["price"]
+offer_days = int(count._GetParameter("MINDAYS")) - 7
+rnd = lambda x: int(math.floor(round(x, 6) + 0.5))
+num = lambda v: "{:,}".format(v)
+fmt = lambda t: D.date.fromisoformat(t).strftime("%a %d %b").replace(" 0", " ")
+row = {"units": r["units"], "usd": r["usd"]}
+zero = {"units": 0, "usd": 0.0}
+notes = []
+
+
+def gain(ids, w):
+    u = sum(lots[i]["left"] - w[i]["left"] for i in ids)
+    d = sum((lots[i]["left"] - w[i]["left"]) * price.get(lots[i]["comp"], 0) for i in ids)
+    if u < -0.5:
+        notes.append("negative")
+    return zero if u < 0.5 else {"units": round(u), "usd": round(d, 2)}
+
+
+def offer():
+    w = json.loads(count.Count("", "cautious", 1, "consume", 2, "", "", json.dumps({"days": offer_days, "lots": r["ids"]})))
+    ships, own = gain(list(lots), w["lotsExact"]), gain(r["ids"], w["lotsExact"])
+    return {"kind": "offer", "ships": ships, "writtenOff": zero, "stays": {"units": row["units"] - ships["units"], "usd": round(row["usd"] - ships["usd"], 2)},
+            "planBaskets": rnd(base["plan"]["shortExact"] - w["plan"]["shortExact"]), "lossUsd": round(row["usd"] - ships["usd"], 2),
+            "rowShips": own, "shelfLifeDays": offer_days, "dueBy": r["deadline"]}
+
+
+keep = {"kind": "keep", "ships": zero, "writtenOff": zero, "stays": row, "planBaskets": 0, "lossUsd": row["usd"],
+        "dueBy": None if key == "3-expired" else r["firstBoundary"]}
+write_off = {"kind": "writeOff", "ships": zero, "writtenOff": row, "stays": zero, "planBaskets": 0, "lossUsd": row["usd"], "dueBy": as_of.isoformat()}
+kinds = {"3-boundaryThisWeek": ("keep", "offer"), "3-boundaryLater": ("keep", "offer"), "3-pastBoundary": ("writeOff", "offer"),
+         "3-expired": ("writeOff", "keep")}[key]
+what = {"3-boundaryThisWeek": "they reach their ship-by day this week", "3-boundaryLater": "they reach their ship-by day later",
+        "3-pastBoundary": "they are already past their ship-by day", "3-expired": "they are expired"}[key]
+lot_text = "{} lots, {} units, ${:,.2f}".format(r["lots"], num(r["units"]), r["usd"])
+options = []
+for n, k in enumerate(kinds, 1):
+    if k == "keep":
+        e = keep
+        name = "Keep them in the count" if key == "3-expired" else "Keep them for orders until {}".format(fmt(r["firstBoundary"]))
+        text = ("Keep the {}: nothing more ships and none are written off today; {} units (${:,.2f}) stay without an order{}.").format(
+            lot_text, num(row["units"]), row["usd"], "" if key == "3-expired" else ", and they can still go to orders until " + fmt(r["firstBoundary"]))
+    elif k == "writeOff":
+        e = write_off
+        name = "Write them off today"
+        text = "Write off the {} today: ${:,.2f} at the purchase price; nothing more ships.".format(lot_text, row["usd"])
+    else:
+        e = offer()
+        name = "Offer them to stores that take {} days".format(offer_days)
+        text = ("Offer the {} to stores that take {} days of shelf life instead of 21. In all {} more units leave the warehouse (${:,.2f}); "
+                "{} units of these lots ship, the rest of them take the place of other lots; {} units (${:,.2f}) stay; plan baskets closed: {}.").format(
+            lot_text, offer_days, num(e["ships"]["units"]), e["ships"]["usd"], num(e["rowShips"]["units"]), num(e["stays"]["units"]), e["stays"]["usd"],
+            num(e["planBaskets"]))
+    options.append({"number": str(n), "name": name[:64], "effect": e, "description": text,
+                    "costImpact": e["writtenOff"]["usd"], "timeImpact": 0, "feasibility": 1})
+by = {"customer first": min(options, key=lambda o: (-o["effect"]["planBaskets"], o["effect"]["lossUsd"], int(o["number"])))["number"],
+      "cheapest": min(options, key=lambda o: (o["effect"]["lossUsd"], -o["effect"]["planBaskets"], int(o["number"])))["number"]}
+for o in options:
+    o["recommended"] = 1 if o["number"] == by["customer first"] else 0
+recommendation = "Customer first: option {}. Cheapest: option {}.".format(by["customer first"], by["cheapest"])
+why = ("KPI MorningDecisions: {} - {}. Stock ships by expiration date, the earliest lots first, and store orders past due go first: these lots "
+       "are already first in line for every order and plan day before their ship-by day (21 days of shelf life left), so there is nothing to "
+       "reserve them for. Dollars at the average purchase price.").format(lot_text, what)
+impact = "{} items: {}. First ship-by day {}.".format(len(r["items"]), ", ".join(r["items"]), fmt(r["firstBoundary"]))
+data = {"key": key, "baskets": 0, "basis": "stock", "row": {"lots": r["lots"], "units": r["units"], "usd": r["usd"], "firstBoundary": r["firstBoundary"]},
+        "recommendedBy": by, "recommendedFlagFor": "customer first"}
+if notes:
+    data["negativeShipsShownAsZero"] = True
+title = "{}: {}, ${:,.2f}".format(r["name"], "{} lots".format(r["lots"]), r["usd"])
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+        + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
+long += ["option name " + o["number"] for o in options if len(o["name"]) > 64]
+long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
+if long:
+    return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
+return json.dumps({"key": key, "issueDescription": title[:128], "severity": 2, "urgency": 3 if r["deadline"] <= as_of.isoformat() else 1,
+                   "rootCause": why, "impact": impact, "recommendation": recommendation, "supportingData": data, "options": options})
+}
+
+/// The options of the store orders past their ship date: ship today first - the orders that assemble from the shelf
+/// today ship, the others stay late; tell the stores - none ships, all stay late. Effects in orders, baskets, stores
+/// and dollars; no dollars to pay in either. Recommended under both rules: ship today first if any order ships, else
+/// tell the stores. The count serves these orders first: the other numbers of the screen are counted after them.
+ClassMethod PastDueOptions(key As %String) As %String [ Language = python ]
+{
+import json, iris
+
+count = iris.cls("HolidayRush.Morning.UsableStock")
+base = json.loads(count.Count("", "cautious", 1, "consume", 2))
+f = next((x for x in base["findings"] if x["key"] == key), None)
+if not f:
+    return json.dumps({"error": "the count finds no decision " + key})
+orders = base["pastDueOrders"]
+num = lambda v: "{:,}".format(v)
+
+
+def grp(us):
+    return {"orders": len(us), "baskets": round(sum(orders[u]["baskets"] for u in us)), "stores": len({orders[u]["store"] for u in us}),
+            "usd": round(sum(orders[u]["usd"] for u in us), 2)}
+
+
+ship = [u for u in f["ids"] if orders[u]["status"] == "fromStock"]
+rest = [u for u in f["ids"] if orders[u]["status"] != "fromStock"]
+e1 = {"kind": "shipToday", "ships": grp(ship), "staysLate": grp(rest), "dueBy": base["asOf"]}
+e2 = {"kind": "warn", "ships": grp([]), "staysLate": grp(f["ids"]), "dueBy": base["asOf"]}
+options = [{"number": "1", "name": "Ship them today, first", "effect": e1, "costImpact": 0, "timeImpact": 0, "feasibility": 1,
+            "description": ("Ship today, before any other order: {} orders, {} baskets to {} stores (${:,.2f}) assemble from the shelf; "
+                            "{} orders stay late.").format(num(e1["ships"]["orders"]), num(e1["ships"]["baskets"]), e1["ships"]["stores"],
+                                                          e1["ships"]["usd"], num(e1["staysLate"]["orders"]))},
+           {"number": "2", "name": "Tell the stores a new date", "effect": e2, "costImpact": 0, "timeImpact": 0, "feasibility": 1,
+            "description": "Tell the {} stores a new date: none of the {} orders ships today; {} baskets stay late.".format(
+                e2["staysLate"]["stores"], num(e2["staysLate"]["orders"]), num(e2["staysLate"]["baskets"]))}]
+pick = "1" if e1["ships"]["orders"] > 0 else "2"
+by = {"customer first": pick, "cheapest": pick}
+for o in options:
+    o["recommended"] = 1 if o["number"] == pick else 0
+recommendation = "Customer first: option {}. Cheapest: option {}.".format(pick, pick)
+pd = base["openOrders"]["pastDue"]
+why = ("KPI MorningDecisions: {} store orders are past their ship date ({} not started, {} the rest of partly shipped orders), {} baskets, "
+       "{} stores, ${:,.2f}. The count serves them first: this week's orders and the plan on this screen are counted after them.").format(
+    num(f["orders"]), num(f["orders"] - pd["partlyShipped"]["orders"]), num(pd["partlyShipped"]["orders"]), num(f["baskets"]), f["stores"], f["usd"])
+impact = "{} of the {} orders assemble from the shelf today; {} lack an item.".format(num(len(ship)), num(f["orders"]), num(len(rest)))
+data = {"key": key, "baskets": f["baskets"], "basis": "orders", "orders": f["orders"], "stores": f["stores"], "usd": f["usd"],
+        "recommendedBy": by, "recommendedFlagFor": "customer first"}
+title = "{} store orders past their ship date: {} baskets, {} stores".format(num(f["orders"]), num(f["baskets"]), f["stores"])
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+        + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
+long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
+if long:
+    return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
+return json.dumps({"key": key, "issueDescription": title[:128], "severity": 2, "urgency": 3, "rootCause": why, "impact": impact,
+                   "recommendation": recommendation, "supportingData": data, "options": options})
 }
 
 }

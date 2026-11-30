@@ -2,13 +2,14 @@
   "objectName": "MorningDecision",
   "description": "One decision on Sam's morning page, found by the usable stock count; the MorningDecisions KPI raises an issue for each decision to make",
   "attributes": [
-    { "name": "decisionType", "dataType": "Integer", "required": 1, "description": "Decision type of Sam's page, 1 order now" },
+    { "name": "decisionType", "dataType": "Integer", "required": 1, "description": "Decision type of Sam's page, 1 order now, 3 lots that will not ship, 4 store orders past due" },
     { "name": "objectType", "dataType": "String", "required": 0, "description": "SCO object the decision is about, e.g. Product" },
     { "name": "objectId", "dataType": "String", "required": 0, "description": "uid of that SCO object, e.g. PART008" },
     { "name": "label", "dataType": "String", "required": 0, "description": "What the decision is about, in words" },
     { "name": "baskets", "dataType": "Integer", "required": 0, "description": "Baskets that depend on the decision (store orders or plan)" },
-    { "name": "basis", "dataType": "String", "required": 0, "description": "orders (open store orders) or plan (the demand plan)" },
+    { "name": "basis", "dataType": "String", "required": 0, "description": "orders (open store orders), plan (the demand plan) or stock (lots)" },
     { "name": "deadline", "dataType": "Date", "required": 0, "description": "Last day to decide" },
+    { "name": "usd", "dataType": "Numeric", "required": 0, "description": "Dollars behind the decision, store orders or lots at the purchase price, 0 for the plan" },
     { "name": "state", "dataType": "String", "required": 1, "description": "decide (found by the count today) or gone (no longer found)" }
   ]
 }

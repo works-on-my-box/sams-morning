@@ -84,9 +84,12 @@ class Unit:
 
 
 def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, netting="consume", horizon="2027-01-31",
-            extra=(), daily=None):
+            extra=(), daily=None, relax=None):
     """extra: new orders (component, quantity, arrival day) added as purchases; daily: a component, for "planDays"
-    (each day: plan baskets short by product of the products made with it, its units they lack, the plan's need of it)."""
+    (each day: plan baskets short by product of the products made with it, its units they lack, the plan's need of it);
+    relax: (days, lot ids), those lots ship with that many days of shelf life left instead of min_days (statuses and
+    ship-by days stay those of min_days)."""
+    relax_days, relax_ids = (relax[0], set(relax[1])) if relax else (min_days, set())
     a0, hz = day_no(as_of), day_no(horizon)
     daily_comp = daily  # the name daily is used below for the plan's daily quantity
 
@@ -146,7 +149,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
                      + [x[3] for x in sorted(buys[c], key=lambda x: x[:3])])
 
     def usable(u, t):
-        return u.expiry_day >= t + min_days if u.kind == "stock" else u.from_day <= t
+        return u.expiry_day >= t + (relax_days if u.lot_id in relax_ids else min_days) if u.kind == "stock" else u.from_day <= t
 
     def grab(comp, need, t):
         """(units taken, quantities, still missing); nothing is booked."""
@@ -267,7 +270,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
         qty[r["ProductId"]] += float(r["Quantity"])
     for c in qty:
         price[c] = value[c] / qty[c] if qty[c] else 0.0
-    lot_out, sums = {}, {g: [0, 0.0, 0.0] for g in STOCK_GROUPS}
+    lot_out, lots_exact, sums = {}, {}, {g: [0, 0.0, 0.0] for g in STOCK_GROUPS}
     lots_of = defaultdict(list)  # (status, component) -> [(expiry timestamp, lot id, unit)]
     for lot_id, comp, u, exp in lots:
         boundary = u.expiry_day - min_days
@@ -280,6 +283,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
         else:
             status = "wontMakeIt" if u.left >= 0.5 else "used"
         lot_out[lot_id] = {"left": round(u.left, 2), "status": status}
+        lots_exact[lot_id] = {"left": u.left, "comp": comp, "boundary": day_str(boundary), "status": status}
         if status in sums:
             lots_of[(status, comp)].append((exp, lot_id, u))
             sums[status][0] += 1
@@ -396,6 +400,9 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
         "orders": {o["id"]: {"shipDay": day_str(o["ship"]), "status": o["status"],
                              "shipments": o["shipments"], "purchases": o["purchases"]} for o in orders},
         "lots": lot_out,
+        "lotsExact": lots_exact,
+        "price": price,
+        "pastDueOrders": {o["id"]: {"baskets": o["baskets"], "usd": o["value"], "store": o["customer"], "status": o["status"]} for o in past},
         "findings": findings,
         "planDays": plan_days,
     }

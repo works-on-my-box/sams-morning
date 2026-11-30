@@ -16,7 +16,11 @@
 /// are part of its plan) or "add" (orders on top of the plan).
 /// What if: extra, a JSON list of new orders [{"comp", "qty", "arrival"}], adds them as purchases arriving on their day;
 /// daily, a component, adds "planDays": for each day the plan baskets short by product of the products made with it,
-/// the component's units they lack ("shortUnits") and the plan's need of it ("need").
+/// the component's units they lack ("shortUnits") and the plan's need of it ("need"); relax, JSON {"days": 14, "lots":
+/// [lot ids]}, lets those lots ship with that many days of shelf life left instead of minDays (an offer to stores that
+/// take less; the statuses and ship-by days of the lots stay those of minDays).
+/// detail 2: detail 1 and, exactly, what is left of each stock lot with its component, ship-by day and status
+/// ("lotsExact"), the purchase price of each component ("price") and each store order past due ("pastDueOrders").
 Class HolidayRush.Morning.UsableStock
 {
 
@@ -26,7 +30,7 @@ Parameter MINDAYS = 21;
 /// Last day of the demand plan the count looks at.
 Parameter HORIZON = "2027-01-31";
 
-ClassMethod Count(asOf As %String = "", delay As %String = "cautious", partial As %Integer = 1, netting As %String = "consume", detail As %Integer = 0, extra As %String = "", daily As %String = "") As %String [ Language = python ]
+ClassMethod Count(asOf As %String = "", delay As %String = "cautious", partial As %Integer = 1, netting As %String = "consume", detail As %Integer = 0, extra As %String = "", daily As %String = "", relax As %String = "") As %String [ Language = python ]
 {
 import collections, datetime, json, time, iris
 
@@ -149,8 +153,12 @@ for c in pool:
     pool[c].sort(key=lambda x: (order_of_use[x["kind"]], x["exp"] or "", x["from"], x["id"], x.get("line", "")))
 
 
+relaxed = json.loads(relax) if relax else {"days": min_days, "lots": []}
+relaxed_md, relaxed_lots = D.timedelta(days=int(relaxed["days"])), set(relaxed["lots"])
+
+
 def usable(x, t):
-    return x["left"] > EPS and x["from"] <= t and (x["exp"] is None or x["expd"] >= t + md)
+    return x["left"] > EPS and x["from"] <= t and (x["exp"] is None or x["expd"] >= t + (relaxed_md if x["id"] in relaxed_lots else md))
 
 
 # --- demand 1: open store orders, whole or not at all, by ship date (before the plan)
@@ -400,6 +408,10 @@ if int(detail or 0):
     out["orders"] = {u: {"shipDay": x["day"].isoformat(), "status": x["status"], "shipments": sorted({s["id"] for s, _ in x["takes"] if s["kind"] == "shipment"}),
                          "purchases": sorted({s["id"] for s, _ in x["takes"] if s["kind"] == "po"})} for u, x in orders.items()}
     out["lots"] = {x["id"]: {"left": round(x["left"], 2), "status": x["status"]} for x in lots}
+if int(detail or 0) == 2:
+    out["lotsExact"] = {x["id"]: {"left": x["left"], "comp": x["comp"], "boundary": x["boundary"].isoformat(), "status": x["status"]} for x in lots}
+    out["price"] = price
+    out["pastDueOrders"] = {u: {"baskets": orders[u]["baskets"], "usd": orders[u]["usd"], "store": orders[u]["store"], "status": orders[u]["status"]} for u in past}
 if daily_comp:
     out["planDays"] = plan_days
 out["elapsedMs"] = round((time.perf_counter() - started) * 1000)

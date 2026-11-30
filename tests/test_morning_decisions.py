@@ -14,7 +14,10 @@ the last day free of losses; for an order that makes another component run short
 The recommended option under each value of the rule priority (customer first, cheapest) is computed here from the
 effects; a change of the rule marks it at once, with no new analysis. Decide takes only an option of the analysis; while
 SCO takes the choice (about 5 s) the list shows the row as deciding and a second Decide gets 409.
-The run starts over (the issues of the KPI deleted and opened again), decides as Sam and starts over at the end.
+Sam's "Start over" is a request to the keeper of the state in the SCO production: what Sam decided is deleted and
+opened again by the SCO KPI issue step, open issues waiting for Sam stay, the rules go back to their defaults.
+The run begins with the full reset (superuser) and Sam's start over, decides as Sam, starts over 30 times in a row and
+starts over at the end.
 """
 import json
 import math
@@ -114,6 +117,97 @@ def expected_options(rows, key, f, as_of):
     return options
 
 
+ROW_KEYS = ("3-boundaryThisWeek", "3-boundaryLater", "3-pastBoundary", "3-expired")
+OPTION_KINDS = {"3-boundaryThisWeek": ("keep", "offer"), "3-boundaryLater": ("keep", "offer"), "3-pastBoundary": ("writeOff", "offer"),
+                "3-expired": ("writeOff", "keep")}
+OFFER_DAYS = 21 - 7
+
+
+def lot_rows(res, as_of):
+    """Type 3 in four rows, from the lots of the count: will not ship before the ship-by day, the day by the Sunday of the
+    screen's week or later; already past the ship-by day; expired. Lots, units, dollars at the purchase price."""
+    a0 = date.fromisoformat(as_of)
+    sunday = (a0 + timedelta(days=(-a0.weekday()) % 7 + 6)).isoformat()
+    lots, price = res["lotsExact"], res["price"]
+    picks = {"3-boundaryThisWeek": lambda x: x["status"] == "wontMakeIt" and x["boundary"] <= sunday,
+             "3-boundaryLater": lambda x: x["status"] == "wontMakeIt" and x["boundary"] > sunday,
+             "3-pastBoundary": lambda x: x["status"] == "pastBoundary", "3-expired": lambda x: x["status"] == "expired"}
+    out = {}
+    for key in ROW_KEYS:
+        ids = sorted(i for i, x in lots.items() if picks[key](x))
+        if ids:
+            first = min(lots[i]["boundary"] for i in ids)
+            out[key] = {"type": 3, "baskets": 0, "ids": ids, "lots": len(ids), "units": round(sum(lots[i]["left"] for i in ids)),
+                        "usd": round(sum(lots[i]["left"] * price.get(lots[i]["comp"], 0.0) for i in ids), 2), "firstBoundary": first,
+                        "deadline": max(as_of, first) if key in ROW_KEYS[:2] else as_of}
+    return out
+
+
+def expected_lot_options(rows, key, row, res, as_of):
+    """The options of a type 3 row with their effects: keep, write off, or offer to stores that take 14 days of shelf
+    life - the count with the row's lots usable 7 days longer; what more leaves the whole warehouse, from the row's own lots."""
+    zero, whole = {"units": 0, "usd": 0.0}, {"units": row["units"], "usd": row["usd"]}
+    lots, price = res["lotsExact"], res["price"]
+
+    def gain(ids, w):
+        u = sum(lots[i]["left"] - w[i]["left"] for i in ids)
+        d = sum((lots[i]["left"] - w[i]["left"]) * price.get(lots[i]["comp"], 0.0) for i in ids)
+        return zero if u < 0.5 else {"units": round(u), "usd": round(d, 2)}
+
+    def effect(kind):
+        if kind == "keep":
+            return {"kind": "keep", "ships": zero, "writtenOff": zero, "stays": whole, "planBaskets": 0, "lossUsd": row["usd"],
+                    "dueBy": None if key == "3-expired" else row["firstBoundary"]}
+        if kind == "writeOff":
+            return {"kind": "writeOff", "ships": zero, "writtenOff": whole, "stays": zero, "planBaskets": 0, "lossUsd": row["usd"], "dueBy": as_of}
+        w = compute(rows, as_of=as_of, relax=(OFFER_DAYS, row["ids"]))
+        ships = gain(list(lots), w["lotsExact"])
+        return {"kind": "offer", "ships": ships, "writtenOff": zero, "stays": {"units": row["units"] - ships["units"], "usd": round(row["usd"] - ships["usd"], 2)},
+                "planBaskets": rnd(res["plan"]["shortExact"] - w["plan"]["shortExact"]), "lossUsd": round(row["usd"] - ships["usd"], 2),
+                "rowShips": gain(row["ids"], w["lotsExact"]), "shelfLifeDays": OFFER_DAYS, "dueBy": row["deadline"]}
+    return {str(n): effect(k) for n, k in enumerate(OPTION_KINDS[key], 1)}
+
+
+def expected_past_due_options(res, as_of):
+    """Ship today first (the orders that assemble from the shelf today) or tell the stores (none ships)."""
+    f, orders = res["findings"]["4-pastDue"], res["pastDueOrders"]
+
+    def grp(us):
+        return {"orders": len(us), "baskets": round(sum(orders[u]["baskets"] for u in us)), "stores": len({orders[u]["store"] for u in us}),
+                "usd": round(sum(orders[u]["usd"] for u in us), 2)}
+    ship = [u for u in f["ids"] if orders[u]["status"] == "fromStock"]
+    rest = [u for u in f["ids"] if orders[u]["status"] != "fromStock"]
+    return {"1": {"kind": "shipToday", "ships": grp(ship), "staysLate": grp(rest), "dueBy": as_of},
+            "2": {"kind": "warn", "ships": grp([]), "staysLate": grp(f["ids"]), "dueBy": as_of}}
+
+
+def recommended_by(key, want):
+    """The recommended option under each value of the rule priority, from the effects. Type 1: customer first closes the
+    most baskets in the week (the cheaper one on a tie), cheapest is the order with the fewest dollars (the one that
+    closes more on a tie; waiting is not an order). Type 3: customer first - more plan baskets, then fewer dollars that
+    do not leave; cheapest - fewer such dollars, then more baskets; option 1 on a full tie. Type 4: ship today first if
+    any order ships, else tell the stores."""
+    if key.startswith("1-"):
+        by = {"customer first": min(want, key=lambda n: (-want[n]["closes"], want[n]["usd"], int(n)))}
+        orders = [n for n in want if want[n]["units"] > 0]
+        by["cheapest"] = min(orders, key=lambda n: (want[n]["usd"], -want[n]["closes"], int(n))) if orders else by["customer first"]
+        return by
+    if key.startswith("3-"):
+        return {"customer first": min(want, key=lambda n: (-want[n]["planBaskets"], want[n]["lossUsd"], int(n))),
+                "cheapest": min(want, key=lambda n: (want[n]["lossUsd"], -want[n]["planBaskets"], int(n)))}
+    pick = "1" if want["1"]["ships"]["orders"] > 0 else "2"
+    return {"customer first": pick, "cheapest": pick}
+
+
+# the numbers of types 3 and 4 on both data sets (decision s209c, its probe on the CSV files): the row, what the offer
+# ships in all and from the row, the recommended option
+LOT_NUMBERS = {
+    "2026-12-14": {"3-boundaryThisWeek": ((6, 3930, 32143.40), (0, 0.0), 838, "1"), "3-boundaryLater": ((90, 49267, 302903.55), (3037, 17838.16), 3636, "2"),
+                   "3-pastBoundary": ((54, 65292, 353657.50), (67, 301.50), 1567, "2"), "3-expired": ((10, 7691, 34520.50), None, None, "1")},
+    "2026-12-11": {"3-boundaryThisWeek": ((10, 10246, 75959.24), (27, 208.14), 1499, "2"), "3-boundaryLater": ((25, 30621, 189237.20), (2958, 16128.33), 3447, "2"),
+                   "3-pastBoundary": ((51, 61189, 317033.50), (426, 1582.28), 2347, "2"), "3-expired": ((8, 5091, 24600.50), None, None, "1")}}
+
+
 def sco_issue(t, uid):
     status, body = t.call("/api/SC/scdata/v1/issues/" + uid)
     return body if status == 200 and isinstance(body, dict) else {}
@@ -129,15 +223,41 @@ def decisions(t, auth):
     return body if status == 200 and isinstance(body, dict) and "decisions" in body else {"decisions": [], "strip": {}}
 
 
+def wait_ready(t, auth, since, n):
+    """Seconds from <since> until the list is ready with n decisions, each open with its analysis waiting for Sam (None
+    after 30 s), and the list then."""
+    while True:
+        d = decisions(t, auth)
+        rows = d["decisions"]
+        if d.get("state") == "ready" and len(rows) == n and all(r.get("state") == "open" and (r.get("analysis") or {}).get("status") == "workflow" for r in rows):
+            return time.time() - since, d
+        if time.time() - since > 30:
+            return None, d
+        time.sleep(0.1)
+
+
+def start_over(t, auth, n):
+    """Sam's start over through the keeper of the state: (status, answer, seconds until ready or None, the list)."""
+    asked = time.time()
+    status, body = t.call("/api/holidayrush/morning/start-over", auth=auth, method="POST")
+    took, d = wait_ready(t, auth, asked, n)
+    return status, body, took, d
+
+
 def run(t):
     sam = sam_login(t)
     as_of = t.as_of
     count = compute(t.csv, as_of=as_of)
-    wanted = {k: f for k, f in count["findings"].items() if f["type"] == 1 and f["baskets"] > 0}
+    wanted = {k: dict(f, usd=0) for k, f in count["findings"].items() if f["type"] == 1 and f["baskets"] > 0}
+    rows3 = lot_rows(count, as_of)
+    wanted.update(rows3)
+    if "4-pastDue" in count["findings"]:
+        wanted["4-pastDue"] = count["findings"]["4-pastDue"]
 
-    # start over: the issues of the KPI deleted, the KPI issue step opens them again with new analyses
-    status, body = t.call("/api/holidayrush/morning/start-over", method="POST")
-    t.check(NAME + "start over (superuser)", 200, status)
+    # the full reset (superuser; for the install and this one check): every issue of the KPI closed, deleted and opened
+    # again with new analyses
+    status, body = t.call("/api/holidayrush/morning/full-reset", method="POST")
+    t.check(NAME + "full reset (superuser)", 200, status)
     started = time.time()
     while True:
         rows = {r["decision"]: r for r in decisions(t, sam)["decisions"]}
@@ -146,15 +266,43 @@ def run(t):
             break
         time.sleep(0.1)
     waited = time.time() - started
-    t.check(NAME + "analysis of every decision waits for Sam within {:.0f} s of the issue step".format(READY_S),
-            (sorted(wanted), True), (sorted(ready), waited <= READY_S))
+    # SCO's queue runs one issue analysis a second (its "Run Issue Analysis", one at a time): N decisions opened together
+    # take about N s (5.58-6.1 s measured for six); after Sam's start over with one decision the limit is READY_S (below)
+    t.check(NAME + "after the full reset of {} decisions every analysis waits for Sam within {} s (SCO's queue: one a second)".format(len(wanted), len(wanted) + 4),
+            (sorted(wanted), True), (sorted(ready), waited <= len(wanted) + 4))
 
     # the issues: opened by the SCO KPI issue step, one for each decision
     issues = [i for i in kpi_issues(t) if i.get("status") != "closed"]
     t.check(NAME + "one open SCO issue for each decision of the count",
             sorted(wanted), sorted(i.get("impactedObjectId") for i in issues))
     by_key = {i.get("impactedObjectId"): i for i in issues}
-    for key, f in sorted(wanted.items()):
+
+    # Sam's start over is a request to the keeper of the state in the SCO production: 202 at once, Decide meanwhile 409;
+    # open issues whose analysis waits for Sam stay as they are
+    open_uids = sorted(i.get("uid") for i in issues)
+    asked = time.time()
+    status, body = t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
+    state = decisions(t, sam).get("state")
+    meanwhile = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
+    took, listed = wait_ready(t, sam, asked, len(wanted))
+    t.check(NAME + "Sam's start over: 202 resetting, Decide meanwhile 409, ready within 10 s, the open issues waiting for Sam kept",
+            (202, "resetting", "resetting", 409, True, open_uids),
+            (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None and took <= 10,
+             sorted(r.get("issue") for r in listed["decisions"])))
+
+    # the list in two groups: due by the Sunday of the screen's week (today and past due included), then later; inside a
+    # group, baskets, then dollars (none for the plan)
+    a0 = date.fromisoformat(as_of)
+    sunday = a0 + timedelta(days=(-a0.weekday()) % 7 + 6)
+    group = {k: "by Sunday" if f["deadline"] <= sunday.isoformat() else "later" for k, f in wanted.items()}
+    order = sorted(wanted, key=lambda k: (group[k] != "by Sunday", -wanted[k]["baskets"], -wanted[k]["usd"], wanted[k]["type"], k))
+    t.check(NAME + "the list: due by the Sunday of the screen's week first, then baskets, then dollars; the rule above the list",
+            (order, [group[k] for k in order],
+             "Sorted: due by {} {} {} first, then baskets, then dollars".format(sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
+            ([r.get("decision") for r in listed["decisions"]], [r.get("group") for r in listed["decisions"]], listed.get("sortRule")))
+    covered, next_by, decided = 0, None, {}
+    for key in order:
+        f = wanted[key]
         i = by_key.get(key, {})
         t.check(NAME + key + ": issue raised by the KPI issue step",
                 ("KPI", KPI, "MorningDecision", key, "Morning decision"),
@@ -167,8 +315,13 @@ def run(t):
         t.check(NAME + key + ": SCO analysis by the KPI's analysis service, waiting for workflow, 2 options or more, one recommended",
                 (PROCESS, "workflow", True, 1), (a.get("processName"), a.get("status"), len(scenarios) >= 2, len(rec)))
 
-        # the effects equal the count with the option's order added
-        want = expected_options(t.csv, key, f, as_of)
+        # the effects equal the count: type 1 with the option's order added, type 3 with the row's lots offered for 14 days
+        if key.startswith("1-"):
+            want = expected_options(t.csv, key, f, as_of)
+        elif key.startswith("3-"):
+            want = expected_lot_options(t.csv, key, f, count, as_of)
+        else:
+            want = expected_past_due_options(count, as_of)
         got = {}
         for s in scenarios:
             try:
@@ -176,12 +329,36 @@ def run(t):
             except ValueError:
                 got[s.get("optionNumber")] = s.get("supportingData")
         t.check_map(NAME + key + ": effect of each option = the count with its order", want, got)
-        t.check_map(NAME + key + ": cost of each option = its dollars",
-                    {n: e["usd"] for n, e in want.items()}, {s.get("optionNumber"): s.get("costImpact") for s in scenarios})
-        t.check_map(NAME + key + ": closed in the week + still short in it + too late + after the week = the decision's baskets, to one basket",
-                    {n: True for n in want},
-                    {n: abs(sum(e.get(k, 0) for k in ("closes", "remains", "cantSave", "beyond")) - f["baskets"]) <= 1 if isinstance(e, dict) else None
-                     for n, e in got.items()})
+        cost = {n: e["usd"] if key.startswith("1-") else e["writtenOff"]["usd"] if key.startswith("3-") else 0 for n, e in want.items()}
+        t.check_map(NAME + key + ": cost of each option = its dollars to pay or write off", cost, {s.get("optionNumber"): s.get("costImpact") for s in scenarios})
+        if key.startswith("1-"):
+            t.check_map(NAME + key + ": closed in the week + still short in it + too late + after the week = the decision's baskets, to one basket",
+                        {n: True for n in want},
+                        {n: abs(sum(e.get(k, 0) for k in ("closes", "remains", "cantSave", "beyond")) - f["baskets"]) <= 1 if isinstance(e, dict) else None
+                         for n, e in got.items()})
+        elif key.startswith("3-"):
+            t.check_map(NAME + key + ": ships + written off + stays = the row, to the unit and the cent",
+                        {n: (f["units"], f["usd"]) for n in want},
+                        {n: (sum(e[k]["units"] for k in ("ships", "writtenOff", "stays")), round(sum(e[k]["usd"] for k in ("ships", "writtenOff", "stays")), 2))
+                         if isinstance(e, dict) and all(k in e for k in ("ships", "writtenOff", "stays")) else None for n, e in got.items()})
+            lot = LOT_NUMBERS.get(as_of, {}).get(key)
+            if lot:
+                offer = next((e for e in got.values() if isinstance(e, dict) and e.get("kind") == "offer"), None)
+                d = json.loads(a.get("supportingData") or "{}")
+                t.check(NAME + key + ": numbers of decision s209c on this data set (the row; the offer in all and from the row; the recommended option)",
+                        lot, ((d.get("row", {}).get("lots"), d.get("row", {}).get("units"), d.get("row", {}).get("usd")),
+                              (offer["ships"]["units"], offer["ships"]["usd"]) if offer else None, offer["rowShips"]["units"] if offer else None,
+                              rec[0] if rec else None))
+        else:
+            t.check_map(NAME + key + ": ships + stays late = the orders past due (orders, baskets)",
+                        {n: (f["orders"], f["baskets"]) for n in want},
+                        {n: (e["ships"]["orders"] + e["staysLate"]["orders"], e["ships"]["baskets"] + e["staysLate"]["baskets"])
+                         if isinstance(e, dict) and "ships" in e else None for n, e in got.items()})
+            if as_of in ("2026-12-14", "2026-12-11"):
+                t.check(NAME + key + ": numbers of decision s209c (ship today: orders, baskets, stores, dollars; stay late; recommended)",
+                        ((82, 96, 10, 8133.38), 0, "1"),
+                        (tuple(got.get("1", {}).get("ships", {}).get(k) for k in ("orders", "baskets", "stores", "usd")),
+                         got.get("1", {}).get("staysLate", {}).get("orders"), rec[0] if rec else None))
         if as_of == "2026-12-11" and key == "1-PART008":
             # the same numbers from the count of the Monday data set (C3a, order_now_options), on the snapshot
             t.check(NAME + key + ": snapshot numbers of the options",
@@ -192,17 +369,29 @@ def run(t):
                      "1": tuple(got.get("1", {}).get(k) for k in ("units", "usd", "arrival", "closes", "remains", "nextOrderBy")),
                      "2": tuple(got.get("2", {}).get(k) for k in ("units", "usd", "closes", "remains")),
                      "wait": (got.get("3", {}).get("lossByOrderDay"), got.get("3", {}).get("freeUntil"))})
+            t.check(NAME + key + ": snapshot: no other component runs out sooner after either order", (None, None),
+                    (got.get("1", {}).get("otherComponent"), got.get("2", {}).get("otherComponent")))
+        if as_of == "2026-12-14" and key == "1-PART008":
+            # the same numbers from the count of the Monday data set (C3b, monday_numbers.py, order_now_options)
+            other = lambda o: tuple((got.get(o, {}).get("otherComponent") or {}).get(k) for k in ("id", "runsOutOn", "orderBy", "baskets"))
+            t.check(NAME + key + ": Monday numbers of the options, the other component that runs out sooner after each order",
+                    {"baskets": 2688, "parts": (0, 277, 2411), "1": (1024, 3328.0, "2026-12-21", 277, 0, "2026-12-21"), "2": (950, 3087.5, 259, 18),
+                     "other": (("PART004", "2027-01-24", "2027-01-17", 54), ("PART004", "2027-01-28", "2027-01-21", 60)),
+                     "wait": ({"2026-12-15": 0, "2026-12-16": 0, "2026-12-17": 43, "2026-12-18": 138, "2026-12-19": 138, "2026-12-20": 182,
+                               "2026-12-21": 277}, "2026-12-16", "Wait - free until Wed 16 Dec")},
+                    {"baskets": f["baskets"], "parts": tuple(got.get("3", {}).get(k) for k in ("cantSave", "remains", "beyond")),
+                     "1": tuple(got.get("1", {}).get(k) for k in ("units", "usd", "arrival", "closes", "remains", "nextOrderBy")),
+                     "2": tuple(got.get("2", {}).get(k) for k in ("units", "usd", "closes", "remains")),
+                     "other": (other("1"), other("2")),
+                     "wait": (got.get("3", {}).get("lossByOrderDay"), got.get("3", {}).get("freeUntil"),
+                              next((s.get("optionName") for s in scenarios if s.get("optionNumber") == "3"), None))})
         texts = [(a.get("rootCauseAnalysis") or "", 512), (a.get("impactAnalysis") or "", 512)]
         texts += [(s.get("description") or "", 512) for s in scenarios] + [(s.get("optionName") or "", 64) for s in scenarios]
         t.check(NAME + key + ": the texts of the analysis fit the SCO fields and end whole",
                 True, all(0 < len(x) <= n and (n == 64 or x.endswith(".")) for x, n in texts))
 
-        # the recommended option under each value of the rule priority, from the effects: customer first closes the most
-        # baskets in the week (the cheaper one on a tie); cheapest is the order with the fewest dollars (the one that closes
-        # more on a tie; waiting is not an order)
-        by_rule = {"customer first": min(want, key=lambda n: (-want[n]["closes"], want[n]["usd"], int(n)))}
-        orders = [n for n in want if want[n]["units"] > 0]
-        by_rule["cheapest"] = min(orders, key=lambda n: (want[n]["usd"], -want[n]["closes"], int(n))) if orders else by_rule["customer first"]
+        # the recommended option under each value of the rule priority, from the effects
+        by_rule = recommended_by(key, want)
         try:
             data = json.loads(a.get("supportingData") or "{}")
         except ValueError:
@@ -246,8 +435,8 @@ def run(t):
         t.check(NAME + "Sam on the SCO REST API (issue): refused", 403, t.call("/api/SC/scdata/v1/issues/" + uid, auth=sam)[0])
         t.check(NAME + "Sam on the SCO REST API (complete workflow): refused", 403,
                 t.call("/api/SC/scbi/v1/completeissueworkflow/" + uid, auth=sam, method="POST", body={"selectedOption": rec[0] if rec else "1"})[0])
-        t.check(NAME + "Sam cannot start over or refresh: 403", (403, 403),
-                (t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")[0], t.call("/api/holidayrush/morning/refresh", auth=sam, method="POST")[0]))
+        t.check(NAME + "Sam cannot run the full reset or refresh: 403", (403, 403),
+                (t.call("/api/holidayrush/morning/full-reset", auth=sam, method="POST")[0], t.call("/api/holidayrush/morning/refresh", auth=sam, method="POST")[0]))
         t.check(NAME + "Decide without a login: 401", 401,
                 t.call("/api/holidayrush/morning/decide", auth=False, method="POST", body={"issue": uid, "option": "1"})[0])
 
@@ -277,6 +466,9 @@ def run(t):
         asked = time.time()
         mid = decisions(t, sam)
         list_s = time.time() - asked
+        asked = time.time()
+        mine_status, mine = t.call("/api/holidayrush/morning/issue/" + uid, auth=sam)
+        issue_s = time.time() - asked
         second = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})[0]
         first.join(30)
         status, answer = done.get("answer", (None, {}))
@@ -288,6 +480,9 @@ def run(t):
                  before.get("withoutDecision", {}).get("baskets", 0) - strip.get("withoutDecision", {}).get("baskets", 0),
                  strip.get("decidedWaiting", {}).get("baskets", 0) - before.get("decidedWaiting", {}).get("baskets", 0),
                  strip.get("made", 0) - before.get("made", 0)))
+        mine = mine if isinstance(mine, dict) else {}
+        t.check(NAME + key + ": 1 s into Decide the issue route answers at once with SCO's answer from the moment Sam decided and the deciding mark",
+                (200, True, uid, True, option), (mine_status, issue_s < 1.0, mine.get("uid"), mine.get("status") != "closed", (mine.get("deciding") or {}).get("option")))
         t.check(NAME + key + ": a second Decide of the same issue while SCO takes the first: 409", 409, second)
         t.check(NAME + key + ": Sam decides option " + option, 200, status)
         t.check(NAME + key + ": SCO confirms the choice within 8 s of Decide", True, isinstance(answer, dict) and 0 < answer.get("seconds", 99) <= 8)
@@ -303,6 +498,11 @@ def run(t):
                 (before.get("withoutDecision", {}).get("baskets", 0) - strip.get("withoutDecision", {}).get("baskets", 0),
                  strip.get("decidedWaiting", {}).get("baskets", 0) - before.get("decidedWaiting", {}).get("baskets", 0),
                  strip.get("made", 0) - before.get("made", 0)))
+        covered += got.get(option, {}).get("closes", 0)
+        if got.get(option, {}).get("nextOrderBy") and (next_by is None or got[option]["nextOrderBy"] < next_by):
+            next_by = got[option]["nextOrderBy"]
+        t.check(NAME + key + ": decided, waiting carries what today's choices close and the earliest next order they leave",
+                (covered, next_by), (strip.get("decidedWaiting", {}).get("coveredToday"), strip.get("decidedWaiting", {}).get("nextOrderBy")))
         row = {r["decision"]: r for r in after["decisions"]}.get(key, {})
         t.check(NAME + key + ": the row is decided by Sam", ("decided", option, "sam"),
                 (row.get("state"), (row.get("decided") or {}).get("option"), (row.get("decided") or {}).get("user")))
@@ -313,6 +513,54 @@ def run(t):
         t.check(NAME + key + ": run after the decision: no new issue, the decided one stays closed", (0, [(uid, "closed")]),
                 (kpi.get("newIssue"), [(x.get("uid"), x.get("status")) for x in kpi_issues(t) if x.get("impactedObjectId") == key]))
 
+        decided[key] = uid
+
+    # Sam starts over: every decided decision opens again with a new issue and analysis, the rules go back to their
+    # defaults; Sam's process does not run the SCO KPI issue step (the keeper runs it)
+    t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body={"priority": "cheapest"})
+    status, _, took, d = start_over(t, sam, len(wanted))
+    now = {r["decision"]: r.get("issue") for r in d["decisions"]}
+    t.check(NAME + "Sam's start over after deciding every decision: ready within 10 s, a new issue for each, the decided ones deleted, the rules back to customer first",
+            (202, True, sorted(decided), [], "customer first", 0),
+            (status, took is not None and took <= 10, sorted(k for k in decided if now.get(k) not in (None, decided[k])),
+             [x.get("uid") for x in kpi_issues(t) if x.get("uid") in decided.values()], d.get("priority"), d.get("strip", {}).get("made")))
+
+    # two Decides of different issues at once: both confirmed (the time says whether SCO takes them side by side)
+    two = d["decisions"][:2]
+    if len(two) == 2:
+        done = {}
+        go = [threading.Thread(target=lambda r=r: done.setdefault(r["decision"], t.call("/api/holidayrush/morning/decide", auth=sam, method="POST",
+              body={"issue": r["issue"], "option": [o.get("option") for o in r["options"] if o.get("recommended")][0]}))) for r in two]
+        asked = time.time()
+        for g in go:
+            g.start()
+        for g in go:
+            g.join(30)
+        both_s = time.time() - asked
+        t.check(NAME + "two Decides of different issues at once: both confirmed within 16 s", ([200, 200], True),
+                ([done.get(r["decision"], (None,))[0] for r in two], both_s <= 16))
+        start_over(t, sam, len(wanted))
+
+    # 30 start overs in a row, Sam deciding the top decision before every tenth: each ready within 10 s, never two open
+    # issues for one decision (SCO's task of every minute may run the KPI issue step at the same moment as the keeper)
+    took_all, after_one, doubles = [], [], []
+    for k in range(30):
+        if k % 10 == 0 and wanted:
+            top = (decisions(t, sam)["decisions"] or [{}])[0]
+            pick = [o.get("option") for o in top.get("options", []) if o.get("recommended")]
+            t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": top.get("issue"), "option": pick[0] if pick else "1"})
+        status, _, took, d = start_over(t, sam, len(wanted))
+        took_all.append(took)
+        if k % 10 == 0:
+            after_one.append(took)
+        open_now = [i.get("impactedObjectId") for i in kpi_issues(t) if i.get("status") != "closed"]
+        if len(open_now) != len(set(open_now)) or sorted(open_now) != sorted(wanted):
+            doubles.append(k)
+    t.check(NAME + "30 start overs in a row (a decision before every tenth): all ready within 10 s, one open issue for each decision every time",
+            (30, []), (sum(1 for x in took_all if x is not None and x <= 10), doubles))
+    t.check(NAME + "Sam's start over after one decision: its new analysis waits for Sam within {:.0f} s (three times)".format(READY_S),
+            [True] * len(after_one), [x is not None and x <= READY_S for x in after_one])
+
     # leave the decisions open, as after the install
-    status, _ = t.call("/api/holidayrush/morning/start-over", method="POST")
-    t.check(NAME + "start over at the end", 200, status)
+    status, _, took, d = start_over(t, sam, len(wanted))
+    t.check(NAME + "Sam's start over at the end: ready, every decision open", (202, True, 0), (status, took is not None, d.get("strip", {}).get("made")))

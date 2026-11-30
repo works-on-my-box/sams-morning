@@ -6,7 +6,9 @@
 /// baskets without a decision and decided, waiting. POST /morning/decide {"issue": uid, "option": "1"} — Sam's choice,
 /// through SCO workflow (needs the resource HolidayRush_Decide). POST /morning/rules {"priority": "cheapest"} — the rule
 /// that picks the recommended option, customer first or cheapest (HolidayRush_Decide; SCO is not called).
-/// GET /morning/issue/{uid} — the SCO answer for the issue of a decision, read only. POST /morning/start-over — the decisions open again (HolidayRush_Run, not Sam's).
+/// GET /morning/issue/{uid} — the SCO answer for the issue of a decision, read only. POST /morning/start-over — Sam's
+/// start over: a request to the keeper of the state in the SCO production, 202 (HolidayRush_Decide). POST
+/// /morning/full-reset — every issue of the decisions closed, deleted and opened again (HolidayRush_Run, not Sam's).
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now (needs the resource HolidayRush_Run, not Sam's).
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
@@ -36,6 +38,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/rules" Method="POST" Call="MorningRules"/>
 <Route Url="/morning/issue/:uid" Method="GET" Call="MorningIssue"/>
 <Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
+<Route Url="/morning/full-reset" Method="POST" Call="MorningFullReset"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
 </Routes>
 }
@@ -250,11 +253,19 @@ ClassMethod MorningIssue(uid As %String) As %Status
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
-/// POST /morning/start-over — every decision opens again: SCO closes and deletes the issues of the KPI, the KPI issue
-/// step opens them again with new analyses.
+/// POST /morning/start-over — Sam's start over: the keeper of the state (HolidayRush.Morning.Keeper) deletes what Sam
+/// decided and the SCO KPI issue step opens it again, the open decisions stay; 202 {"state": "resetting"}, and
+/// GET /morning/decisions shows the state until it is ready.
 ClassMethod MorningStartOver() As %Status
 {
     set answer = ##class(HolidayRush.Morning.Decisions).StartOver()
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// POST /morning/full-reset — every issue of the decisions closed (about 5 s each), deleted and opened again.
+ClassMethod MorningFullReset() As %Status
+{
+    set answer = ##class(HolidayRush.Morning.Decisions).FullReset()
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -284,7 +295,7 @@ ClassMethod PctList(values As %DynamicArray) As %DynamicArray [ Private ]
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status
 {
-    set %response.Status = $case(code, 200: "200 OK", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", 409: "409 Conflict", 504: "504 Gateway Timeout", : "500 Internal Server Error")
+    set %response.Status = $case(code, 200: "200 OK", 202: "202 Accepted", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", 409: "409 Conflict", 504: "504 Gateway Timeout", : "500 Internal Server Error")
     write body.%ToJSON()
     quit $$$OK
 }

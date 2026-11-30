@@ -55,7 +55,8 @@ ClassMethod OpenDecisions()
 
 /// The issue analysis of Sam's decisions in the SCO production: the business process
 /// HolidayRush.Morning.DecisionAnalysis (the analysis service of the KPI MorningDecisions), the SCO workflow role
-/// HolidayRush.Decisions with Sam as its user, and the queue of issue analyses polled every second instead of 30.
+/// HolidayRush.Decisions with Sam as its user, the keeper of the state of Sam's page (HolidayRush.Morning.Keeper,
+/// every second) and the queue of issue analyses polled every second instead of 30.
 ClassMethod AddDecisionProcess(queueInterval As %Integer = 1)
 {
     set role = ##class(HolidayRush.Morning.Decisions).#WORKFLOWROLE
@@ -64,25 +65,30 @@ ClassMethod AddDecisionProcess(queueInterval As %Integer = 1)
     set sc = ##class(EnsLib.Workflow.RoleDefinition).AddUserToRole(role, "sam")
     write "Workflow role ", role, ", user sam: ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
     set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
-    set process = ##class(HolidayRush.Morning.Decisions).#PROCESS
+    set process = ##class(HolidayRush.Morning.Decisions).#PROCESS, keeper = "HolidayRush.Morning.Keeper"
     for i = prod.Items.Count():-1:1 {
         set item = prod.Items.GetAt(i)
-        if (item.Name = process) || (item.Name = role) do prod.Items.RemoveAt(i) continue
+        if (item.Name = process) || (item.Name = role) || (item.Name = keeper) do prod.Items.RemoveAt(i) continue
         if item.Name = "Queue Issue Analysis" {
             for j = 1:1:item.Settings.Count() {
                 if item.Settings.GetAt(j).Name = "CallInterval" set item.Settings.GetAt(j).Value = queueInterval
             }
         }
     }
-    for name = process, role {
+    for name = process, role, keeper {
         set item = ##class(Ens.Config.Item).%New()
         set item.Name = name, item.ClassName = $select(name = role: "EnsLib.Workflow.Operation", 1: name), item.Enabled = 1, item.PoolSize = 1
+        if name = keeper {
+            set setting = ##class(Ens.Config.Setting).%New()
+            set setting.Name = "CallInterval", setting.Value = 1, setting.Target = "Adapter"
+            do item.Settings.Insert(setting)
+        }
         do prod.Items.Insert(item)
     }
     set sc = prod.%Save()
     if $$$ISOK(sc) set sc = prod.SaveToClass()
     if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
-    write "Production hosts ", process, " and ", role, ", Queue Issue Analysis every ", queueInterval, " s: ", $select($$$ISOK(sc): "set", 1: $system.Status.GetErrorText(sc)), !
+    write "Production hosts ", process, ", ", role, " and ", keeper, ", Queue Issue Analysis every ", queueInterval, " s: ", $select($$$ISOK(sc): "set", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Sets Sam's password to the environment variable SAM_PASSWORD on the running instance, and the page's
