@@ -1,7 +1,7 @@
 #!/bin/bash
-# Checks the running app against the CrunchCo dataset: every tests/test_*.py computes the expected
-# numbers from dataset/*.csv itself and compares them with what the app answers over the same REST calls
-# as the README checks. Needs only Docker: the checks run with the Python of the SCO image in a one-off
+# Checks the running app against the CrunchCo dataset it loaded (dataset-monday/ or dataset/): every
+# tests/test_*.py computes the expected numbers from those CSV files itself and compares them with what the app
+# answers over the same REST calls as the README checks. Needs only Docker: the checks run with the Python of the SCO image in a one-off
 # container on the compose network. Exit code 0 only when every check is "ok".
 # Start the app first: ./setup.sh. Run one file: ./test.sh test_task1_supplier_kpi.py
 # New checks: one more tests/test_<name>.py with a function run(t) (helpers: tests/run.py).

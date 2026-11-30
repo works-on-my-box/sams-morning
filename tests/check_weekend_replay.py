@@ -1,10 +1,13 @@
 """Checks of the weekend replay (tools/weekend_replay.py) and of the count of tests/monday_numbers.py, from the
 CSV files only (no app needed): python3 tests/check_weekend_replay.py [DATASET_DIR]
 
-- the replay gives the same 17 files on every run;
+- the replay gives the same 17 files on every run, and they are the files of dataset-monday/;
 - each of its five rules, recomputed here from the snapshot by separate code;
 - the count of monday_numbers.py gives the numbers of tests/test_morning_numbers.py on both datasets;
-- the honesty check of the screen: the top decision is the same (type and object) on Friday and on Monday.
+- the honesty check of the screen: the top decision is the same (type and object) on Friday and on Monday; the
+  orders past due on Monday are those of Friday; the top decision of Monday is due by the Sunday of the screen's
+  week, on the last day an order loses no basket; Monday has no finding Friday does not have;
+- the four numbers of each "order now" option add up to the baskets of its finding.
 Prints "ok: <name>" or "FAIL: <name>: ..." per check; exit code 0 only when all are ok.
 """
 import csv
@@ -53,6 +56,13 @@ def run(c, folder):
     again, _ = weekend_replay.replay(folder)
     c.check("replay: the same 17 files on a second run", {n: t.text() for n, t in tables.items()},
             {n: t.text() for n, t in again.items()})
+    if os.path.abspath(folder) == os.path.join(os.path.dirname(HERE), "dataset"):
+        files = {}
+        for n in weekend_replay.FILES:
+            with open(os.path.join(os.path.dirname(HERE), "dataset-monday", n), "rb") as f:
+                files[n] = f.read()
+        c.check("replay: dataset-monday/ is the replay of dataset/, byte for byte (files that differ)", [],
+                [n for n in weekend_replay.FILES if tables[n].text() != files[n]])
     out = {n: rows_of(t) for n, t in tables.items()}
     c.check("replay: 17 files with the headers of the snapshot", {n: list(snap(n)[0].keys()) for n in weekend_replay.FILES},
             {n: list(out[n][0].keys()) for n in weekend_replay.FILES})
@@ -162,19 +172,25 @@ def run(c, folder):
             all(o["ShipTo"] == location[o["CustomerId"]]
                 and abs(float(o["OrderValue"]) - sum(float(ln["Value"]) for ln in lines[o["ID"]])) < 0.005 for o in new))
 
-    # ---- rule 4: open orders due 11-13 Dec, recomputed day by day with the task 2 rule
+    # ---- rule 4: open orders and the rest of partly shipped orders due 11-13 Dec, recomputed day by day with the
+    # task 2 rule
     bom = defaultdict(dict)
     for r in snap("BOM.csv"):
         if r["Is Alternate"] == "NO":
             bom[r["ProductId"]][r["ItemId"]] = int(r["Quantity"])
     stock = {r["id"]: [r["ProductId"], float(r["Quantity"]), r["ExpirationDate"]] for r in snap("productInventory.csv")}
-    due = [r for r in old if r["Status"] == "Open" and SNAPSHOT <= d(r["CommittedShipDate"]) <= LAST]
-    due += [o for o in new if d(o["CommittedShipDate"]) <= LAST]
-    order_lines = defaultdict(list)
+    shipped_before = Counter()
+    for r in snap("salesShipmentLines.csv"):
+        shipped_before[r["OrderLineId"]] += float(r["Quantity"])
+    order_lines = defaultdict(list)  # order -> (line, quantity still to ship)
     for r in snap("salesOrderLines.csv"):
-        order_lines[r["OrderId"]].append(r)
+        if float(r["Quantity"]) > shipped_before[r["ID"]]:
+            order_lines[r["OrderId"]].append((r, float(r["Quantity"]) - shipped_before[r["ID"]]))
     for o in new:
-        order_lines[o["ID"]] = lines[o["ID"]]
+        order_lines[o["ID"]] = [(ln, float(ln["Quantity"])) for ln in lines[o["ID"]]]
+    due = [r for r in old if r["Status"] in ("Open", "PartialShip") and SNAPSHOT <= d(r["CommittedShipDate"]) <= LAST
+           and order_lines[r["ID"]]]
+    due += [o for o in new if d(o["CommittedShipDate"]) <= LAST]
     ships = set()
     for day in (SNAPSHOT, date(2026, 12, 12), LAST):
         for lot, item, q, exp in arriving.get(day, []):
@@ -183,9 +199,9 @@ def run(c, folder):
         for o in sorted((o for o in due if d(o["CommittedShipDate"]) == day),
                         key=lambda o: (o["CommittedShipDate"], o["PlacedDate"], o["ID"])):
             need = Counter()
-            for ln in order_lines[o["ID"]]:
+            for ln, rest in order_lines[o["ID"]]:
                 for item, q in bom[ln["ProductId"]].items():
-                    need[item] += q * float(ln["Quantity"])
+                    need[item] += q * rest
             good = {i: sorted((k for k, v in stock.items() if v[0] == i and v[1] > 0 and v[2] >= cut),
                               key=lambda k: (stock[k][2], k)) for i in need}
             if all(sum(stock[k][1] for k in good[i]) >= need[i] for i in need):
@@ -198,7 +214,13 @@ def run(c, folder):
                 ships.add(o["ID"])
     all_orders = {r["ID"]: r for r in out["salesOrders.csv"]}
     c.check("rule 4: the orders that ship (recomputed with the task 2 rule)", sorted(ships),
-            sorted(i for i, o in all_orders.items() if o["Status"] == "FullShip" and old_status.get(i, "Open") == "Open"))
+            sorted(i for i, o in all_orders.items()
+                   if o["Status"] == "FullShip" and old_status.get(i, "Open") in ("Open", "PartialShip")))
+    kinds = Counter("new" if i not in old_status else old_status[i] for i in ships)
+    c.check("rule 4: shipped 67: 15 open orders of the snapshot, 22 new orders, 30 rests of partly shipped orders; "
+            "15 / 15 / 37 on 11 / 12 / 13 Dec", (67, {"Open": 15, "new": 22, "PartialShip": 30}, [15, 15, 37]),
+            (len(ships), dict(kinds), [sum(d(all_orders[i]["CommittedShipDate"]) == x for i in ships)
+                                       for x in (SNAPSHOT, date(2026, 12, 12), LAST)]))
     c.check("rule 4: lot quantities after the weekend (recomputed)", {k: v[1] for k, v in stock.items()},
             {k: float(r["Quantity"]) for k, r in out_lots.items()})
     c.check("rule 4: no other order changes status; new orders not shipped stay open", True,
@@ -208,12 +230,19 @@ def run(c, folder):
     for r in out["salesShipmentLines.csv"][len(snap("salesShipmentLines.csv")):]:
         ship_of.setdefault(r["OrderId"], set()).add(r["ShipmentId"])
     new_ships = {s["ID"]: s for s in out["salesShipments.csv"][len(snap("salesShipments.csv")):]}
-    c.check("rule 4: one shipment per shipped order, on its committed ship date, with every line", True,
-            set(ship_of) == ships and set(new_ships) == {x for v in ship_of.values() for x in v}
+    c.check("rule 4: one new shipment per shipped order, on its committed ship date, with the lines still to ship",
+            True, set(ship_of) == ships and set(new_ships) == {x for v in ship_of.values() for x in v}
             and all(len(v) == 1 and d(new_ships[next(iter(v))]["ShipDate"]) == d(all_orders[o]["CommittedShipDate"])
                     for o, v in ship_of.items())
-            and Counter(r["OrderLineId"] for r in out["salesShipmentLines.csv"][len(snap("salesShipmentLines.csv")):])
-            == Counter(ln["ID"] for o in ships for ln in order_lines[o]))
+            and Counter((r["OrderLineId"], float(r["Quantity"]))
+                        for r in out["salesShipmentLines.csv"][len(snap("salesShipmentLines.csv")):])
+            == Counter((ln["ID"], rest) for o in ships for ln, rest in order_lines[o]))
+    shipments_of = defaultdict(set)
+    for r in out["salesShipmentLines.csv"]:
+        shipments_of[r["OrderId"]].add(r["ShipmentId"])
+    rests = sorted(i for i in ships if old_status.get(i) == "PartialShip")
+    c.check("rule 4: a partly shipped order that ships gets its second shipment", {i: 2 for i in rests},
+            {i: len(shipments_of[i]) for i in rests})
     c.check("rule summary: counts", (49, 92, len(new), len(ships)),
             (summary["rule 2"]["arrivedTotal"], summary["rule 3"]["lots"], sum(summary["rule 1"]["orders"].values()),
              sum(summary["rule 4"]["shipped"].values())))
@@ -236,10 +265,28 @@ def run(c, folder):
             c.check(name + ": suppliers", ref["suppliers"],
                     {k: {"allowanceDays": v["allowanceDays"], "leadDays": v["leadDays"]} for k, v in got["suppliers"].items()})
 
-    # ---- honesty check of the screen (P5): the same top decision on both datasets
-    fri = monday_numbers.screen(snap, "2026-12-11")["top"]
-    mon = monday_numbers.screen(monday, "2026-12-14")["top"]
-    c.check("honesty: the top decision is the same on Friday and on Monday (type, object)", fri, mon)
+    # ---- honesty check of the screen: the replay does not make the Monday screen up
+    fri = monday_numbers.screen(snap, "2026-12-11")
+    mon = monday_numbers.screen(monday, "2026-12-14")
+    c.check("honesty: the top decision is the same on Friday and on Monday (type, object)", fri["top"], mon["top"])
+    past_due = {}
+    for label, rows, as_of in (("Friday", snap, "2026-12-11"), ("Monday", monday, "2026-12-14")):
+        res = monday_numbers.count(rows, as_of, **monday_numbers.SCREEN)
+        past_due[label] = sorted(o["id"] for o in res["orders"] if o["csd"] < res["a0"])
+    c.check("honesty: the orders past due on Monday are those of Friday, by id: the replay adds no late order",
+            past_due["Friday"], past_due["Monday"])
+    top, sunday = mon["firstFive"][0], test_morning_numbers.day_str(monday_numbers.week_of(test_morning_numbers.day_no("2026-12-14"))[1])
+    c.check("honesty: the top decision of Monday is due by Sunday {} and on the last day an order loses no basket".format(sunday),
+            (True, top.get("options", {}).get("wait", {}).get("freeUntil")), (top["deadline"] <= sunday, top["deadline"]))
+    c.check("honesty: every finding of Monday is a finding of Friday (a new one needs its replay rule in the README)", [],
+            sorted({(x["type"], x["object"]) for x in mon["decisions"]} - {(x["type"], x["object"]) for x in fri["decisions"]}))
+    # the four numbers of each option of the top decision add up to the baskets of its finding
+    names = ("order the window", "order to the upper threshold", "wait")
+    for label, s in (("Friday", fri), ("Monday", mon)):
+        opts = next((x["options"] for x in s["firstFive"] if "options" in x), None)
+        c.check("type 1 options, {}: closes + remains + can't save + after the window = the baskets of the finding".format(label),
+                {k: opts["finding"]["baskets"] for k in names} if opts else "a type 1 decision on the first screen",
+                {k: opts[k]["closes"] + opts[k]["remains"] + opts[k]["cantSave"] + opts[k]["beyond"] for k in names} if opts else None)
 
 
 if __name__ == "__main__":

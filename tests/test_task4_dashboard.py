@@ -1,6 +1,7 @@
 """Task 4, Warehouse Dashboard: the three KPIs, Sam's page without a login window, Sam's rights, IRIS BI.
 
-Expected numbers come from dataset/*.csv, computed for asOf = 2026-12-11 00:00 (the data snapshot date):
+Expected numbers come from the CSV files of the dataset the app loaded, computed for its asOf, 00:00 (2026-12-14 on
+the Monday dataset, 2026-12-11 on the snapshot):
 - % expiring inventory: units in stock in lots that cannot ship by the Next-Expiring Lot rule (expired:
   expire before asOf; too soon to ship: expire before asOf + 21 days) over all units in stock;
 - late store orders: the SCO rule of SalesOrderCube (latest delivery of the order's shipments, the ETA for a
@@ -20,17 +21,15 @@ import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 
-AS_OF = datetime(2026, 12, 11)
-CUTOFF = AS_OF + timedelta(days=21)
 KPI = "/api/SC/scbi/v1/kpi/values/"
 BI = "/api/deepsee/v3/SC/Data/"
 DASHBOARD = "Holiday Rush/Warehouse.dashboard"
 APP = os.environ.get("APP_URL", "http://webgateway")
 
 
-def lot_status(expiration):
+def lot_status(expiration, as_of):
     d = datetime.fromisoformat(expiration)
-    return "Expired" if d < AS_OF else "Too soon to ship" if d < CUTOFF else "Can ship"
+    return "Expired" if d < as_of else "Too soon to ship" if d < as_of + timedelta(days=21) else "Can ship"
 
 
 def num(v):
@@ -81,6 +80,7 @@ def title(html):
 
 
 def run(t):
+    as_of = datetime.fromisoformat(t.as_of)
     products = {r["ID"]: r for r in t.csv("products.csv")}
     stores = {r["ID"]: r["Name"] for r in t.csv("customers.csv")}
 
@@ -90,7 +90,7 @@ def run(t):
         q = float(lot["Quantity"])
         if q <= 0 or lot["LocationId"] != "LOC-WARE-001":
             continue
-        s, cat = lot_status(lot["ExpirationDate"]), products[lot["ProductId"]]["Category"]
+        s, cat = lot_status(lot["ExpirationDate"], as_of), products[lot["ProductId"]]["Category"]
         units[s] += q
         by_item[lot["ProductId"]][s] += q
         by_cat_whole[cat] += q
@@ -109,8 +109,8 @@ def run(t):
         for sid in ships_of.get(o["ID"], ()):
             s = shipments[sid]
             arrivals.append(datetime.fromisoformat(s["DeliveryDate"]) if s["DeliveryDate"]
-                            else max(datetime.fromisoformat(s["ETA"]) if s["ETA"] else AS_OF, AS_OF))
-        hours = (max(arrivals or [AS_OF]) - datetime.fromisoformat(o["CommittedDeliveryDate"])).total_seconds() / 3600
+                            else max(datetime.fromisoformat(s["ETA"]) if s["ETA"] else as_of, as_of))
+        hours = (max(arrivals or [as_of]) - datetime.fromisoformat(o["CommittedDeliveryDate"])).total_seconds() / 3600
         if hours > 24:
             late_by_store[stores[o["CustomerId"]]] += 1
             late_by_status["Closed" if o["Status"] == "Closed" else "Open"] += 1
@@ -193,10 +193,10 @@ def run(t):
     p = pivot(t, "Holiday Rush/Expiring stock.pivot")
     all_ = p.pop("All categories")
     t.check("task 4: IRIS BI = page: expiring inventory (%, expired, too soon, in stock)",
-            (round(ex["pct"], 1), ex["expiredUnits"], ex["tooSoonToShipUnits"], ex["inStockUnits"]), (round(all_[0], 1), all_[1], all_[2], all_[3]))
+            (round(ex["pct"], 2), ex["expiredUnits"], ex["tooSoonToShipUnits"], ex["inStockUnits"]), (round(all_[0], 2), all_[1], all_[2], all_[3]))
     t.check_map("task 4: IRIS BI = page: expiring inventory by category",
-                {c["label"]: (round(c["pct"], 1), c["part"], c["whole"]) for c in page["expiringByCategory"]},
-                {c: (round(v[0], 1), v[1] + v[2], v[3]) for c, v in p.items()})
+                {c["label"]: (round(c["pct"], 2), c["part"], c["whole"]) for c in page["expiringByCategory"]},
+                {c: (round(v[0], 2), v[1] + v[2], v[3]) for c, v in p.items()})
     p = pivot(t, "Holiday Rush/Stock by item.pivot")
     t.check_map("task 4: IRIS BI = page: units expired and too soon to ship of each item",
                 {l["item"]: (l["unitsExpired"], l["unitsTooSoonToShip"]) for l in page["nextLots"]}, {i: (v[0], v[1]) for i, v in p.items()})
@@ -209,10 +209,10 @@ def run(t):
     p = pivot(t, "Holiday Rush/Supplier on time delivery.pivot")
     so = k["supplierOnTime"]
     all_ = p.pop("All suppliers")
-    t.check("task 4: IRIS BI = page: supplier on-time delivery (%, late, delivered)", (round(so["pct"], 1), so["late"], so["delivered"]), (round(all_[0], 1), all_[1], all_[2]))
+    t.check("task 4: IRIS BI = page: supplier on-time delivery (%, late, delivered)", (round(so["pct"], 2), so["late"], so["delivered"]), (round(all_[0], 2), all_[1], all_[2]))
     late_of = {s["label"]: s["value"] for s in page["supplierLate"]}
     t.check_map("task 4: IRIS BI = page: on-time delivery by supplier",
-                {s["label"]: (round(s["pct"], 1), late_of[s["label"]], s["whole"]) for s in page["supplierOnTime"]},
-                {s: (round(v[0], 1), v[1], v[2]) for s, v in p.items()})
+                {s["label"]: (round(s["pct"], 2), late_of[s["label"]], s["whole"]) for s in page["supplierOnTime"]},
+                {s: (round(v[0], 2), v[1], v[2]) for s, v in p.items()})
     p = pivot(t, "Holiday Rush/Very damp hours.pivot")
     t.check("task 4: IRIS BI = page: very damp hours ahead", k["veryDampHoursAhead"] or 0, p.get("All days", [0])[0])

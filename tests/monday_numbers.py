@@ -12,7 +12,8 @@ On top of the count:
   past due), the plan (baskets that cannot be made, the day the item runs out), stock lots (will not ship before
   their ship-by day, already past it, expired);
 - the decisions of types 1-4 (type 5, damp weather, comes from the forecast, not from these files), in the
-  order of the screen: due today, this week, later; then baskets; then dollars;
+  order of the screen: first what is due by the Sunday of the screen's week (today and past due included), then
+  what is due later; inside each group the baskets of the finding first, then dollars; the deadline is on every row;
 - for "order now": three options, each with units, dollars, arrival, baskets it saves, baskets still short in
   the window this order controls, baskets no order of today can save.
 
@@ -346,8 +347,8 @@ def brief(x):
 
 
 def deadline_group(deadline, a0):
-    sunday = week_of(a0)[1]
-    return "today" if deadline <= a0 else "this week" if deadline <= sunday else "later"
+    """Two groups of the list: due by the Sunday of the screen's week (today and past due included), and later."""
+    return "by Sunday" if deadline <= week_of(a0)[1] else "later"
 
 
 def decisions(rows, res, rules):
@@ -420,26 +421,52 @@ def decisions(rows, res, rules):
         out.append({"type": 4, "object": "orders past due", "deadline": a0, "baskets": g["baskets"], "usd": g["usd"],
                     "orders": g["orders"], "stores": g["stores"], "notStarted": g["notStarted"]["orders"],
                     "partlyShipped": g["partlyShipped"]["orders"]})
-    rank = {"today": 0, "this week": 1, "later": 2}
+    rank = {"by Sunday": 0, "later": 1}
     for d in out:
         d["group"] = deadline_group(d["deadline"], a0)
+        d["deadlineToday"] = d["deadline"] <= a0
     out.sort(key=lambda d: (rank[d["group"]], -round(d["baskets"]), -round(d["usd"], 2), d["type"], d["object"]))
     return out, watch, type2
 
 
+def rnd(x):
+    """Baskets on the screen: half up after 6 decimals (sums of day fractions in another order give x.5 and x.4999...)."""
+    return int(math.floor(round(x, 6) + 0.5))
+
+
 def order_now_options(rows, res, rules, item):
-    """The three options of "order now" for one item (rule of the screen, P3)."""
+    """The three options of "order now" for one item (rule of the screen, P3 with s208, sections 2 and 3).
+    The baskets of the finding (the plan baskets the item limits, before any order) = can't save (days before the
+    earliest arrival of an order of today) + short in the window (the week the order protects: from its arrival, 7
+    days) + after the window. Each option: closes in the window = short in the window before the order minus what
+    is still short there after it (remains); can't save and after the window are the numbers before the order; next
+    order by = the first day after the window the item still limits, minus its lead time. Wait: the last day an
+    order loses no basket of the window, and the baskets lost by the order day."""
     a0, it = res["a0"], res["items"][item]
     arrive = a0 + it["leadDays"]
     end = arrive + WINDOW_DAYS
     base_total = total_short(res)
+    cant, inside, beyond = (short_baskets(res, item, a0, arrive), short_baskets(res, item, arrive, end),
+                            short_baskets(res, item, end))
 
     def with_order(qty, when=arrive):
         return count(rows, res["asOf"], **rules, extra=[(item, qty, day_str(when))])
 
-    def effect(r):
-        return {"saves": round(base_total - total_short(r)), "shortInWindow": round(short_baskets(r, None, arrive, end)),
-                "tooLate": round(short_baskets(r, None, a0, arrive))}
+    def effect(r, qty):
+        remains = short_baskets(r, None, arrive, end)
+        later = [t for t, _, _, limits in r["byDay"] if item in limits and t >= end]
+        e = {"closes": rnd(inside) - rnd(remains), "remains": rnd(remains), "cantSave": rnd(cant), "beyond": rnd(beyond),
+             "nextOrderBy": day_str(max(a0, later[0] - it["leadDays"])) if later and qty else None,
+             "netTo31Jan": rnd(base_total - total_short(r)), "otherComponent": None}
+        # another component runs short sooner after the order: the plan to the horizon gains fewer baskets than the
+        # order closes in the window
+        closes, net = inside - remains, base_total - total_short(r)
+        sooner = sorted((t, c) for c, t in r["itemFirst"].items() if c != item and t < res["itemFirst"].get(c, r["hz"] + 1))
+        if qty and rnd(closes) - rnd(net) >= 1 and sooner:
+            t, c = sooner[0]
+            e["otherComponent"] = {"item": c, "runsOutOn": day_str(t), "orderBy": day_str(max(a0, t - r["items"][c]["leadDays"])),
+                                   "baskets": rnd(closes - net)}
+        return e
 
     # option 1: the shortage of the plan in the window, found as the smallest order that leaves the item limiting
     # no day of the window
@@ -456,12 +483,16 @@ def order_now_options(rows, res, rules, item):
             hi = mid
     q1 = lo
     r1 = with_order(q1)
-    after = [t for t, _, _, limits in r1["byDay"] if item in limits and t >= end]
     q2 = max(0, round(it["upper"] - it["usableOnHand"] - it["inTransit"])) if it["upper"] is not None else 0
     r2 = with_order(q2)
     in_window = short_baskets(r1, None, arrive, end)
-    lost = {day_str(a0 + k): round(short_baskets(with_order(q1, arrive + k), None, arrive, end) - in_window)
+    lost = {day_str(a0 + k): rnd(short_baskets(with_order(q1, arrive + k), None, arrive, end) - in_window)
             for k in range(1, WINDOW_DAYS + 1)}  # the same order placed k days later
+    free = a0  # the last day an order loses no basket of the window
+    for k in range(1, WINDOW_DAYS + 1):
+        if lost[day_str(a0 + k)]:
+            break
+        free = a0 + k
     need = defaultdict(float)
     for (t, p), n in res["demand"].items():
         if item in res["bom"][p]:
@@ -470,11 +501,11 @@ def order_now_options(rows, res, rules, item):
     price = res["price"][item]
     return {
         "arrives": day_str(arrive), "window": {"from": day_str(arrive), "to": day_str(end - 1)},
-        "order the window": dict(effect(r1), units=q1, usd=round(q1 * price, 2), arrives=day_str(arrive),
-                                 nextOrderBy=day_str(after[0] - it["leadDays"]) if after else None,
-                                 shortAfterWindow=round(short_baskets(r1, item, end))),
-        "order to the upper threshold": dict(effect(r2), units=q2, usd=round(q2 * price, 2), arrives=day_str(arrive)),
-        "wait": dict(effect(res), units=0, usd=0, lostIfOrderedOn=lost),
+        "finding": {"baskets": rnd(cant + inside + beyond), "cantSave": rnd(cant), "inWindow": rnd(inside), "beyond": rnd(beyond)},
+        "order the window": dict(effect(r1, q1), units=q1, usd=round(q1 * price, 2), arrives=day_str(arrive),
+                                 shortAfterWindowAfterOrder=rnd(short_baskets(r1, item, end))),
+        "order to the upper threshold": dict(effect(r2, q2), units=q2, usd=round(q2 * price, 2), arrives=day_str(arrive)),
+        "wait": dict(effect(res, 0), units=0, usd=0, freeUntil=day_str(free), lostIfOrderedOn=lost),
         "why": {"upperThreshold": it["upper"], "planNeedPerDayInWindow": [round(min(window_need)), round(max(window_need))],
                 "upperThresholdIsDaysOfPlan": [round(it["upper"] / max(window_need), 1), round(it["upper"] / min(window_need), 1)]
                 if it["upper"] and min(window_need) > 0 else None,
@@ -515,8 +546,10 @@ def screen(rows, as_of, rules=None):
         if d["type"] == 1:
             row["options"] = order_now_options(rows, res, rules, d["object"])
         top.append(row)
+    sun = date.fromordinal(sunday)
     return {"asOf": as_of, "rules": rules, "suppliers": res["suppliers"], "tier1": tier1, "tier2": tier2, "tier3": tier3,
-            "strip": strip, "decisions": [{k: (day_str(v) if k == "deadline" else round(v, 2) if isinstance(v, float) else v)
+            "strip": strip, "sortRule": "Sorted: due by {:%a} {} {:%b} first, then baskets, then dollars".format(sun, sun.day, sun),
+            "decisions": [{k: (day_str(v) if k == "deadline" else round(v, 2) if isinstance(v, float) else v)
                                            for k, v in d.items() if k != "detail"} for d in found],
             "firstFive": top, "watch": watch, "type2": type2,
             "top": {"type": found[0]["type"], "object": found[0]["object"]} if found else None}

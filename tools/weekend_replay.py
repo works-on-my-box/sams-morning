@@ -12,10 +12,11 @@ Five rules and no random draws: the same input gives the same files, byte for by
    11 Dec) stay in transit; so do shipments with ETA 12 Dec or later, with their ETA.
 3. An arrived shipment line becomes a stock lot. It expires on its arrival day plus the longest shelf life
    left among the lots of that item in stock on 11 Dec (the data has no production dates).
-4. Open store orders with a committed ship date 11-13 Dec ship on that day when the stock lots usable that
-   day cover them; units are taken by the task 2 rule (the lot that expires next, skipping lots expired or
-   expiring within 3 weeks). Orders already past due on 11 Dec and the rest of partly shipped orders stay
-   as they are.
+4. Open store orders and the rest of partly shipped store orders with a committed ship date 11-13 Dec ship on
+   that day when the stock lots usable that day cover them; units are taken by the task 2 rule (the lot that
+   expires next, skipping lots expired or expiring within 3 weeks). A partly shipped order gets a second
+   shipment with the lines still to ship. Orders and rests already past due on 11 Dec (ship date before
+   11 Dec) stay as they are.
 5. Nothing else changes.
 
 Usage: python3 tools/weekend_replay.py [DATASET_DIR [OUT_DIR]]
@@ -255,12 +256,15 @@ def replay(folder):
                 lots.append(lot)
                 new_lots.append(lot)
         ship_by = stamp((d + timedelta(days=MIN_DAYS)).isoformat())
-        due = sorted((o for o in orders if o["Status"] == "Open" and day(o["CommittedShipDate"]) == d),
+        # the lines still to ship of each order: all lines of an open order, the rest of a partly shipped one
+        rest_of = {o["ID"]: [(line, float(line["Quantity"]) - shipped_qty[line["ID"]]) for line in lines_of[o["ID"]]
+                             if float(line["Quantity"]) - shipped_qty[line["ID"]] > 0]
+                   for o in orders if o["Status"] in ("Open", "PartialShip") and day(o["CommittedShipDate"]) == d}
+        due = sorted((o for o in orders if rest_of.get(o["ID"])),
                      key=lambda o: (stamp(o["CommittedShipDate"]), stamp(o["PlacedDate"]), o["ID"]))
         for o in due:
             need = Counter()
-            for line in lines_of[o["ID"]]:
-                left = float(line["Quantity"]) - shipped_qty[line["ID"]]
+            for line, left in rest_of[o["ID"]]:
                 for item, q in bom[line["ProductId"]].items():
                     need[item] += left * q
             usable = {item: sorted((r for r in lots if r["ProductId"] == item and float(r["Quantity"]) > 0
@@ -289,21 +293,22 @@ def replay(folder):
                 "DeliveryDate": "", "RequestedDeliveryDate": stamp(o["RequestedDeliveryDate"])[:10] + " 09:00:00",
                 "CommittedDeliveryDate": stamp(o["CommittedDeliveryDate"])[:10] + " 09:00:00", "TransportMode": "",
                 "LatestCoordinate": warehouse["Coordinates"].replace(" ", "")})
-            for line in lines_of[o["ID"]]:
+            for line, left in rest_of[o["ID"]]:
                 rows["salesShipmentLines.csv"].append({
                     "ID": "{}-{}".format(sid, line["lineNumber"]), "ShipmentId": sid, "lineNumber": line["lineNumber"],
                     "OrderLineId": line["ID"], "OrderId": o["ID"], "OrderLineNumber": line["lineNumber"],
-                    "ProductId": line["ProductId"], "Quantity": line["Quantity"], "UoM": line["UoM"]})
-            o["Status"] = "FullShip"
+                    "ProductId": line["ProductId"], "Quantity": "{:g}".format(left), "UoM": line["UoM"]})
             shipped.append({"order": o["ID"], "shipDate": d.isoformat(), "new": o["ID"] in new_ids,
-                            "baskets": len(lines_of[o["ID"]])})
+                            "rest": o["Status"] == "PartialShip", "baskets": sum(left for _, left in rest_of[o["ID"]])})
+            o["Status"] = "FullShip"
     summary["rule 3"] = {"lots": len(new_lots), "units": round(sum(float(r["Quantity"]) for r in new_lots)),
                          "byItem": dict(sorted(Counter(r["ProductId"] for r in new_lots).items()))}
     summary["rule 4"] = {
         "due": len(shipped) + len(not_shipped),
         "shipped": {d.isoformat(): sum(x["shipDate"] == d.isoformat() for x in shipped) for d in [SNAPSHOT] + WEEKEND},
-        "shippedBaskets": sum(x["baskets"] for x in shipped),
+        "shippedBaskets": round(sum(x["baskets"] for x in shipped)),
         "shippedNewOrders": sum(x["new"] for x in shipped),
+        "shippedRestsOfPartlyShipped": sum(x["rest"] for x in shipped),
         "notShipped": not_shipped,
         "unitsTaken": {k: round(v) for k, v in sorted(taken.items())}}
     summary["rule 5"] = {"unchangedFiles": [name for name in FILES if not t[name].changed()]}

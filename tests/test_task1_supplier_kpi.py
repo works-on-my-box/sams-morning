@@ -1,7 +1,7 @@
 """Task 1, Supplier Performance KPI: on-time share and late deliveries by supplier and by purchase order.
 
-Expected numbers come from dataset/*.csv with the SCO rule of SupplyShipmentCube (dimension
-actualVsCommittedDelivery): hours late = DeliveryDate - CommittedDeliveryDate of the supply shipment;
+Expected numbers come from the CSV files of the dataset the app loaded, with the SCO rule of SupplyShipmentCube
+(dimension actualVsCommittedDelivery): hours late = DeliveryDate - CommittedDeliveryDate of the supply shipment;
 Early below -8 h, OnTime from -8 to +8 h, Late above +8 h. Only delivered shipments count; on time is
 Early or OnTime. The purchase order of a shipment is the OrderId on its lines (supplyShipmentLines.csv).
 SCO reports a percentage rounded up (60.22 % -> 61). Actual numbers: the KPI values REST API of SCO,

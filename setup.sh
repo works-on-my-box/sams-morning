@@ -2,6 +2,7 @@
 # One-step setup: builds SCO Community Edition with the Holiday Rush app and the CrunchCo data, starts it
 # and waits until the API answers. Ports: WEB_PORT (default 52773), SUPERSERVER_PORT (default 1972).
 # SAM_PASSWORD: another password for Sam (default holidayrush), set on the running instance.
+# DATASET=snapshot: the contest snapshot of Friday 11 Dec instead of Monday 14 Dec (dataset-monday/, the default).
 set -e
 cd "$(dirname "$0")"
 command -v docker >/dev/null || { echo "Docker is required."; exit 1; }

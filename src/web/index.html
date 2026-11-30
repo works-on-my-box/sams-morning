@@ -79,7 +79,7 @@ function render(d) {
   document.getElementById("asof").textContent = "- as of " + d.asOf;
   const bi = "<a href='" + d.irisBiDashboard + "' target='_blank' rel='noopener'>Open in IRIS BI</a>"
     + (cfg.demoLogin ? " (IRIS sign-in: " + cfg.demoLogin.user + " / " + cfg.demoLogin.password + ")" : "");
-  document.getElementById("sub").innerHTML = "Today is " + d.asOf + ", the date of the data snapshot. " + bi;
+  document.getElementById("sub").innerHTML = "Today is " + d.asOf + (d.dataset === "snapshot" ? ", the date of the data snapshot. " : ", the Monday after the data snapshot of Friday 2026-12-11. ") + bi;
   const k = d.kpis, ex = k.expiringInventory, so = k.supplierOnTime;
   const t = [
     ["Late store orders", fmt(k.lateStoreOrders), "delivered or expected more than a day after the promised date"],

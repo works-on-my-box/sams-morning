@@ -1,8 +1,8 @@
 """Task 2, Next-Expiring Lot API: GET /api/holidayrush/lots/next against the rule computed from
-dataset/productInventory.csv and dataset/products.csv, without IRIS.
+productInventory.csv and products.csv of the dataset the app loaded, without IRIS.
 
-The rule: a lot is in stock when its quantity is above 0. With asOf (default: the snapshot date
-2026-12-11) and minDays (default 21), an in-stock lot is skipped as expired when it expires before
+The rule: a lot is in stock when its quantity is above 0. With asOf (default: the app's asOf, 2026-12-14 on
+the Monday dataset, 2026-12-11 on the snapshot) and minDays (default 21), an in-stock lot is skipped as expired when it expires before
 asOf 00:00, and as too soon to ship when it expires before asOf + minDays days, 00:00. Of the other
 lots the earliest expiration wins, equal ones by the smaller lot id. An item that is not in
 products.csv: 404 unknownItem; an item with no such lot: 404 noLotToShip.
@@ -10,7 +10,6 @@ products.csv: 404 unknownItem; an item with no such lot: 404 noLotToShip.
 from datetime import date, timedelta
 from urllib.parse import urlencode
 
-SNAPSHOT = "2026-12-11"
 MIN_DAYS = 21
 PATH = "/api/holidayrush/lots/next"
 
@@ -23,7 +22,7 @@ def in_stock(lots, item):
     return [r for r in lots if r["ProductId"] == item and float(r["Quantity"]) > 0]
 
 
-def expected(lots, products, item, as_of=SNAPSHOT, min_days=MIN_DAYS):
+def expected(lots, products, item, as_of, min_days=MIN_DAYS):
     """(HTTP status, answer without the error text) the rule gives for the item."""
     if item not in products:
         return 404, {"reason": "unknownItem", "item": item}
@@ -56,16 +55,16 @@ def run(t):
     products = [r["ID"] for r in t.csv("products.csv")]
     items = sorted({r["ProductId"] for r in lots})
 
-    # every item with lots, at the snapshot date
+    # every item with lots, at the app's asOf
     answers = {}
     for item in items:
-        answers[item] = expected(lots, products, item)
-        t.check("task 2: {} at {}".format(item, SNAPSHOT), answers[item], got(t, item))
+        answers[item] = expected(lots, products, item, t.as_of)
+        t.check("task 2: {} at {}".format(item, t.as_of), answers[item], got(t, item))
 
     # items of products.csv with no lot in stock are known items: 404 noLotToShip, not unknownItem
     empty = [p for p in products if not in_stock(lots, p)]
     t.check_map("task 2: items of products.csv with no lot in stock: 404 noLotToShip",
-                {p: expected(lots, products, p) for p in empty}, {p: got(t, p) for p in empty})
+                {p: expected(lots, products, p, t.as_of) for p in empty}, {p: got(t, p) for p in empty})
 
     # a known item whose lots are all expired or too soon to ship
     last = max(day_of(r["ExpirationDate"]) for r in in_stock(lots, "PART003"))
@@ -107,19 +106,19 @@ def run(t):
     t.check("task 2: expiry boundary: a lot is expired from the day after its expiration date",
             same_day, after["skippedLots"]["expired"] - before["skippedLots"]["expired"])
 
-    # lots skipped for both reasons at the snapshot
+    # lots skipped for both reasons at the app's asOf
     both = [i for i, a in answers.items() if a[1]["skippedLots"]["expired"] and a[1]["skippedLots"]["tooSoonToShip"]]
     t.check("task 2: lots skipped for both reasons ({})".format(both[0] if both else "no such item"),
             answers[both[0]][1]["skippedLots"] if both else "an item with expired and too-soon lots",
             got(t, both[0])[1].get("skippedLots") if both else None)
 
     # optional parameters and spelling
-    t.check("task 2: PART003 with minDays=7", expected(lots, products, "PART003", min_days=7), got(t, "PART003", minDays=7))
+    t.check("task 2: PART003 with minDays=7", expected(lots, products, "PART003", t.as_of, min_days=7), got(t, "PART003", minDays=7))
     t.check("task 2: PART003 with location=LOC-WARE-001", answers["PART003"], got(t, "PART003", location="LOC-WARE-001"))
     t.check("task 2: part003 is read as PART003", answers["PART003"], got(t, "part003"))
 
     # errors
-    t.check("task 2: unknown item PART999: 404 unknownItem", expected(lots, products, "PART999"), got(t, "PART999"))
+    t.check("task 2: unknown item PART999: 404 unknownItem", expected(lots, products, "PART999", t.as_of), got(t, "PART999"))
     bad = ["", "?item=", "?item=PART003&asOf=11.12.2026", "?item=PART003&asOf=2026-12-1", "?item=PART003&asOf=2026-02-30",
            "?item=PART003&minDays=abc", "?item=PART003&minDays=-1"]
     answers_bad = {}

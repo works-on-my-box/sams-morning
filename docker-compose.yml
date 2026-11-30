@@ -4,6 +4,7 @@ services:
       context: .
       args:
         DEMO_LOGIN: ${DEMO_LOGIN:-1}
+        DATASET: ${DATASET:-monday}
     hostname: sco
     ports:
       - "${SUPERSERVER_PORT:-1972}:1972"
