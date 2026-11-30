@@ -9,6 +9,8 @@ services:
     environment:
       # minutes without a visitor's action after which Sam's page starts over by itself (0: never; the demo uses 10)
       - DEMO_RESET_MINUTES=${DEMO_RESET_MINUTES:-0}
+      # demo seats: each visitor of the page decides on a seat of his own (0: none, one shared page; the demo uses 12)
+      - DEMO_SLOTS=${DEMO_SLOTS:-0}
     ports:
       - "${SUPERSERVER_PORT:-1972}:1972"
 

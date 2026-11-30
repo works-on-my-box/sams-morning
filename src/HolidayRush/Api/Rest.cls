@@ -11,6 +11,11 @@
 /// start over: a request to the keeper of the state in the SCO production, 202 (HolidayRush_Decide). POST
 /// /morning/full-reset — every issue of the decisions closed, deleted and opened again (HolidayRush_Run, not Sam's).
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
+/// POST /morning/seat — the visitor's demo seat when the app runs with DEMO_SLOTS above 0 (HolidayRush.Morning.Seats):
+/// {"mode": "seat"} with a cookie, {"mode": "readOnly"} when every seat is busy, {"mode": "shared"} without seats. With
+/// the cookie the decisions, Decide, the rules, the issue answer and Start over are those of the visitor's seat (another
+/// seat's issue: 403; a seat that is no longer his: 409 seatLost); without it, of Sam's own page. GET /morning/seats and
+/// POST /morning/seats — the seats for the checks (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now: a saved forecast as its source, or one live
 /// run (needs the resource HolidayRush_Run, not Sam's).
 /// GET /bi/pdf?dashboard=Holiday Rush/Warehouse — PDF of any IRIS BI dashboard with its values now (HolidayRush.BI.Pdf),
@@ -44,6 +49,9 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
 <Route Url="/morning/full-reset" Method="POST" Call="MorningFullReset"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
+<Route Url="/morning/seat" Method="POST" Call="MorningSeat"/>
+<Route Url="/morning/seats" Method="GET" Call="MorningSeats"/>
+<Route Url="/morning/seats" Method="POST" Call="MorningSeatsManage"/>
 <Route Url="/bi/pdf" Method="GET" Call="BIPdf"/>
 </Routes>
 }
@@ -220,7 +228,9 @@ ClassMethod MorningNumbers() As %Status
 /// MorningDecisions.
 ClassMethod MorningDecisions() As %Status
 {
-    quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).List())
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
+    if seat < 0 set answer = ##class(HolidayRush.Morning.Seats).Lost() quit ..Reply(answer.%Get(0), answer.%Get(1))
+    quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).List(seat))
 }
 
 /// POST /morning/decide, body {"issue": "<issue uid>", "option": "<option number>"} — Sam's choice for one decision:
@@ -236,7 +246,8 @@ ClassMethod MorningDecide() As %Status
         set body = ""
     }
     if '$isobject(body) || $isobject(body.issue) || $isobject(body.option) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
-    set answer = ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option)
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
+    set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option, seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -256,23 +267,27 @@ ClassMethod MorningRules() As %Status
         while iter.%GetNext(.k) { set keys = keys + 1 }
     }
     if (keys '= 1) || (body.priority = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with priority only: customer first or cheapest"})
-    set answer = ##class(HolidayRush.Morning.Decisions).SetPriority(body.priority)
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
+    set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).SetPriority(body.priority, seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
 /// GET /morning/issue/{uid} — the answer of the SCO data API for the issue of a decision (read only).
 ClassMethod MorningIssue(uid As %String) As %Status
 {
-    set answer = ##class(HolidayRush.Morning.Decisions).Issue(uid)
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
+    set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).Issue(uid, seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
 /// POST /morning/start-over — Sam's start over: the keeper of the state (HolidayRush.Morning.Keeper) deletes what Sam
 /// decided and the SCO KPI issue step opens it again, the open decisions stay; 202 {"state": "resetting"}, and
-/// GET /morning/decisions shows the state until it is ready.
+/// GET /morning/decisions shows the state until it is ready. On a demo seat: 200 and another seat that is ready, or 202
+/// while the visitor's seat starts over (HolidayRush.Morning.Seats).
 ClassMethod MorningStartOver() As %Status
 {
-    set answer = ##class(HolidayRush.Morning.Decisions).StartOver()
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
+    set answer = $select(seat = "": ##class(HolidayRush.Morning.Decisions).StartOver(), seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Seats).StartOver(seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -288,6 +303,33 @@ ClassMethod MorningRefresh() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Refresh needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
     quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).Refresh())
+}
+
+/// POST /morning/seat — the visitor's demo seat (HolidayRush.Morning.Seats.Take).
+ClassMethod MorningSeat() As %Status
+{
+    set answer = ##class(HolidayRush.Morning.Seats).Take()
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// GET /morning/seats — the demo seats, for the checks (HolidayRush_Run).
+ClassMethod MorningSeats() As %Status
+{
+    set answer = ##class(HolidayRush.Morning.Seats).Status()
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// POST /morning/seats {"action": "free"} or {"action": "idle", "seat": n, "minutes": m} — for the checks (HolidayRush_Run).
+ClassMethod MorningSeatsManage() As %Status
+{
+    set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
+    try {
+        set body = {}.%FromJSON(body)
+    } catch {
+        set body = ""
+    }
+    set answer = ##class(HolidayRush.Morning.Seats).Manage(body)
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
 /// GET /bi/pdf?dashboard=Folder/Name — the PDF of an IRIS BI dashboard (HolidayRush.BI.Pdf).

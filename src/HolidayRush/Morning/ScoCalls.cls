@@ -52,6 +52,32 @@ ClassMethod Delete(uid As %String) As %DynamicObject
     quit ..Leave(io, err, result)
 }
 
+/// A demo seat's copy of the SCO issue of a decision (POST /api/SC/scdata/v1/issues): trigger BPL, trigger object the
+/// seat (HolidayRush.Morning.Seats), the decision as its impacted object, the text, severity and urgency of Sam's issue
+/// of the decision. The seat is a number, the decision one of the page. Returns the new issue's uid.
+ClassMethod CreateSeatIssue(seat As %Integer, decision As %String) As %String
+{
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid FROM SC_Data.MorningDecision WHERE uid = ?", decision)
+    if (seat '? 1.3N) || 'rs.%Next() $$$ThrowStatus($$$ERROR($$$GeneralError, "not a seat and a decision"))
+    set body = {"uid": ($system.Util.CreateGUID()), "triggerType": "BPL", "triggerObjectId": (##class(HolidayRush.Morning.Seats).TriggerObject(seat)),
+        "impactedObjectType": "MorningDecision", "impactedObjectId": (decision), "status": "open"}
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT TOP 1 description, severity, urgency FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ? AND impactedObjectId = ? ORDER BY ID DESC",
+        ##class(HolidayRush.Morning.Decisions).#KPI, decision)
+    if rs.%Next() {
+        set body.description = rs.description
+        if rs.severity '= "" do body.%Set("severity", +rs.severity, "number")
+        if rs.urgency '= "" do body.%Set("urgency", +rs.urgency, "number")
+    }
+    new $roles, %request, %response
+    set io = ..Enter(), err = "", result = ""
+    try { set result = ##class(SC.Core.API.Data.IssueApiImpl).CreateIssue(body) } catch ex { set err = ex }
+    set result = ..Leave(io, err, result)
+    // SCO answers with the issue as JSON text
+    set issue = $select($isobject(result): result, $extract(result) = "{": {}.%FromJSON(result), 1: {})
+    if issue.uid '= body.uid $$$ThrowStatus($$$ERROR($$$GeneralError, "SCO did not create the seat issue: "_$select($isobject(result): result.%ToJSON(), 1: result)))
+    quit issue.uid
+}
+
 /// SCO runs the issue analysis of the KPI's analysis service for the issue (POST /api/SC/scbi/v1/runissueanalysis/{uid}).
 ClassMethod RunAnalysis(uid As %String) As %DynamicObject
 {

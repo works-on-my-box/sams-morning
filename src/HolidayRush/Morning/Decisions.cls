@@ -30,21 +30,28 @@ Parameter DAMPCATEGORY = "Cookies";
 Parameter DAMPITEMS = "PART001";
 
 /// CrunchCo rule "priority": customer first (default) or cheapest; it picks the recommended option of each decision
-/// from the choices its analysis holds for both values (recommendedBy), so a change needs no new analysis.
-ClassMethod Priority() As %String
+/// from the choices its analysis holds for both values (recommendedBy), so a change needs no new analysis. Each demo
+/// seat (HolidayRush.Morning.Seats) has its own.
+ClassMethod Priority(seat As %String = "") As %String
 {
+    quit:(seat '= "") $get(^HolidayRush("seats", seat, "priority"), "customer first")
     quit $get(^HolidayRush("rules", "priority"), "customer first")
 }
 
 /// Sets the rule "priority" for Sam's page: customer first or cheapest, anything else 400. SCO is not called and no
 /// analysis runs again: the list marks the option the analysis holds for the value. Needs the resource
-/// HolidayRush_Decide. Returns [HTTP code, answer].
-ClassMethod SetPriority(value As %String) As %DynamicArray
+/// HolidayRush_Decide. Returns [HTTP code, answer]. <var>seat</var>: the visitor's demo seat, "" for Sam's own page.
+ClassMethod SetPriority(value As %String, seat As %String = "") As %DynamicArray
 {
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Setting the rules needs the resource HolidayRush_Decide"}]
     if $isobject(value) || '$listfind($lb("customer first", "cheapest"), value) quit [400, {"reason": "badRequest", "error": "priority is customer first or cheapest"}]
-    set ^HolidayRush("rules", "priority") = value
-    do ##class(HolidayRush.Morning.Keeper).Touch()
+    if seat '= "" {
+        set ^HolidayRush("seats", seat, "priority") = value
+        do ##class(HolidayRush.Morning.Seats).Touch(seat)
+    } else {
+        set ^HolidayRush("rules", "priority") = value
+        do ##class(HolidayRush.Morning.Keeper).Touch()
+    }
     quit [200, {"priority": (value)}]
 }
 
@@ -149,11 +156,13 @@ ClassMethod AnalysisStatus(sco As %DynamicObject) As %String
 
 /// The decisions of Sam's page from the SCO issues of the KPI: for each one the issue, its state (open, deciding while a
 /// Decide waits for SCO, decided, closed), the options of its analysis with their effects; and the strip: baskets
-/// without a decision and decided, waiting.
-ClassMethod List() As %DynamicObject
+/// without a decision and decided, waiting. <var>seat</var>: the decisions of a demo seat (its issues, state and rule,
+/// with the seat's number at the end), "" for Sam's own page.
+ClassMethod List(seat As %String = "") As %DynamicObject
 {
-    set out = {"state": (##class(HolidayRush.Morning.Keeper).State()), "lastStartOverSeconds": (##class(HolidayRush.Morning.Keeper).LastResetSeconds()),
-        "priority": (..Priority()), "decisions": [],
+    set out = {"state": ($select(seat = "": ##class(HolidayRush.Morning.Keeper).State(), 1: ##class(HolidayRush.Morning.Seats).State(seat))),
+        "lastStartOverSeconds": ($select(seat = "": ##class(HolidayRush.Morning.Keeper).LastResetSeconds(), 1: ##class(HolidayRush.Morning.Seats).LastResetSeconds(seat))),
+        "priority": (..Priority(seat)), "decisions": [],
         "strip": {"decisions": 0, "made": 0, "withoutDecision": {"baskets": 0, "orders": 0, "plan": 0}, "decidedWaiting": {"baskets": 0, "coveredToday": 0, "nextOrderBy": null}, "tooLateToday": {"baskets": 0}}}
     // the list: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars), then the rest by
     // their last day (the deadline, or today when it is past), baskets, then dollars; the order does not follow the state
@@ -163,13 +172,15 @@ ClassMethod List() As %DynamicObject
     // watched, not decided: components below their lower threshold that limit no plan basket
     set out.watch = [].%FromJSON($get(^HolidayRush("watch", ##class(HolidayRush.AsOf).Date()), "[]"))
     // seconds since a visitor's last action (Decide, a rule, Start over) when there was one since the last start over
-    do out.%Set("lastActionSecondsAgo", $select($get(^HolidayRush("keeper", "dirty")): ..Now() - $get(^HolidayRush("keeper", "lastAction"), ..Now()), 1: ""), $select($get(^HolidayRush("keeper", "dirty")): "number", 1: "null"))
+    set clock = $select(seat = "": $name(^HolidayRush("keeper")), 1: $name(^HolidayRush("seats", seat)))
+    do out.%Set("lastActionSecondsAgo", $select($get(@clock@("dirty")): ..Now() - $get(@clock@("lastAction"), ..Now()), 1: ""), $select($get(@clock@("dirty")): "number", 1: "null"))
     set out.sortRule = "Sorted: the biggest decision due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first (baskets, then dollars), then the rest by last day"
-    set kpi = ..#KPI
+    // the issues of the KPI, or of the seat
+    set trigger = $select(seat = "": "KPI", 1: "BPL"), object = $select(seat = "": ..#KPI, 1: ##class(HolidayRush.Morning.Seats).TriggerObject(seat))
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.ID, i.uid,"
         _" d.uid AS decision, d.decisionType, d.objectType, d.objectId, d.label, d.baskets, d.basis, %ODBCOUT(d.deadline) AS deadline, d.usd"
-        _" FROM SC_Data.MorningDecision d JOIN SC_Data.Issue i ON i.impactedObjectId = d.uid AND i.triggerType = 'KPI' AND i.triggerObjectId = ?"
-        _" WHERE d.state = 'decide' ORDER BY d.deadline, d.baskets DESC, d.uid, i.ID DESC", kpi)
+        _" FROM SC_Data.MorningDecision d JOIN SC_Data.Issue i ON i.impactedObjectId = d.uid AND i.triggerType = ? AND i.triggerObjectId = ?"
+        _" WHERE d.state = 'decide' ORDER BY d.deadline, d.baskets DESC, d.uid, i.ID DESC", trigger, object)
     if rs.%SQLCODE < 0 quit {"error": (rs.%Message)}
     set seen = ""
     while rs.%Next() {
@@ -253,6 +264,7 @@ ClassMethod List() As %DynamicObject
             }
         }
     }
+    if seat '= "" set out.seat = +seat, out.seats = ##class(HolidayRush.Morning.Seats).Count()
     quit out
 }
 
@@ -261,17 +273,25 @@ ClassMethod List() As %DynamicObject
 /// and writes the user ($username, Sam) as its resolution user through the SCO data API (the same as
 /// PATCH /api/SC/scdata/v1/issues/{uid}). SCO takes about 5 s; meanwhile the decision is marked deciding (one Decide
 /// per issue at a time, a second one gets 409; the list shows the row as deciding to every reader). Needs the resource
-/// HolidayRush_Decide. Returns [HTTP code, answer]; seconds: from the request to SCO's confirmation.
-ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
+/// HolidayRush_Decide. Returns [HTTP code, answer]; seconds: from the request to SCO's confirmation. <var>seat</var>:
+/// the visitor's demo seat, whose issues alone he decides (another one: 403); "" for Sam's own page.
+ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "") As %DynamicArray
 {
     set begin = $zh
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Deciding needs the resource HolidayRush_Decide"}]
     if '..IsIssueUid(issueUid) quit [400, {"reason": "badRequest", "error": "issue is the uid of a decision issue: letters, digits and dashes, up to 64 characters"}]
     set id = "", kpi = ..#KPI
-    &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
-    if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
-    if ##class(HolidayRush.Morning.Keeper).State() = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
-    do ##class(HolidayRush.Morning.Keeper).Touch()
+    if seat '= "" {
+        set refused = ##class(HolidayRush.Morning.Seats).Owns(seat, issueUid, .id)
+        if $isobject(refused) quit refused
+        if ##class(HolidayRush.Morning.Seats).State(seat) = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
+        do ##class(HolidayRush.Morning.Seats).Touch(seat)
+    } else {
+        &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
+        if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
+        if ##class(HolidayRush.Morning.Keeper).State() = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
+        do ##class(HolidayRush.Morning.Keeper).Touch()
+    }
     // one Decide per issue at a time: the lock is held until SCO has confirmed
     lock +^HolidayRush("deciding", issueUid):0
     if '$test quit [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
@@ -374,12 +394,18 @@ ClassMethod IsIssueUid(uid As %String) As %Boolean
 }
 
 /// The answer of the SCO data API for one issue of the KPI (the same as GET /api/SC/scdata/v1/issues/{uid}).
-ClassMethod Issue(issueUid As %String) As %DynamicArray
+/// <var>seat</var>: the visitor's demo seat, whose issues alone he reads (another one: 403); "" for Sam's own page.
+ClassMethod Issue(issueUid As %String, seat As %String = "") As %DynamicArray
 {
     if '..IsIssueUid(issueUid) quit [400, {"reason": "badRequest", "error": "the uid of a decision issue: letters, digits and dashes, up to 64 characters"}]
     set id = "", kpi = ..#KPI
-    &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
-    if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
+    if seat '= "" {
+        set refused = ##class(HolidayRush.Morning.Seats).Owns(seat, issueUid, .id)
+        if $isobject(refused) quit refused
+    } else {
+        &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
+        if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
+    }
     // while a Decide waits for SCO, SCO answers for the issue only once it has closed it: the answer SCO gave when Sam
     // decided, with the deciding mark
     set mark = ..Deciding(issueUid)

@@ -3,6 +3,9 @@
 // Needs Node and Playwright: npm install playwright && npx playwright install chromium
 // (or playwright-core with a Chromium of its version already installed). One "ok" or "FAIL" line per check, the time
 // of each step, a screenshot after each step (1366x768); at the end Start over brings the page back to where it was.
+// After the Decide a second visitor opens the page: on one shared page (DEMO_SLOTS 0) he sees "Decided here ... ago ·
+// Start over"; with demo seats (DEMO_SLOTS above 0) he gets a seat of his own with nothing decided, and with every seat
+// taken a visitor gets the read-only page (the seats are freed at the end with the superuser login of a local install).
 // Exit code 0 only when every check is ok.
 "use strict";
 const path = require("path");
@@ -93,6 +96,25 @@ function check(name, expected, got) {
     [sco.status, sco.resolutionUser, ((sco.latestAnalysis || {}).scenarios || []).length]);
   await shot("step-3-decided");
 
+  // a second visitor after the Decide: one shared page, or a seat of his own
+  const seatMode = await page.evaluate(() => fetch("/api/holidayrush/morning/seat", { method: "POST", credentials: "same-origin",
+    headers: { Authorization: "Basic " + btoa(window.HOLIDAYRUSH.demoLogin.user + ":" + window.HOLIDAYRUSH.demoLogin.password) } }).then(r => r.json()));
+  const second = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  const page2 = await second.newPage();
+  page2.on("pageerror", e => errors.push(String(e)));
+  await page2.goto(URL, { waitUntil: "networkidle" });
+  await page2.waitForSelector("#list .row");
+  const seen2 = await page2.evaluate(() => ({ line: document.getElementById("startOverLine").hidden ? "" : document.getElementById("startOverLine").textContent,
+    state: document.querySelector("#list .row").dataset.state, strip: document.getElementById("strip").textContent }));
+  if (seatMode.mode === "seat") {
+    check("3b. seats: a second visitor gets a seat of his own, nothing decided there", ["open", "", stripBefore], [seen2.state, seen2.line, seen2.strip]);
+  } else {
+    check("3b. one shared page: a second visitor sees the decision and the line \"Decided here ... ago · Start over\"",
+      ["decided", "Decided here less than a minute ago · Start over"], [seen2.state, seen2.line]);
+  }
+  await page2.screenshot({ path: path.join(OUT, "step-3b-second-visitor.png") });
+  await second.close();
+
   // 4. CrunchCo rules: customer first -> cheapest; the recommended option changes at once, and so does the line under
   // the switch on the same tab
   await page.click("#tabRules");
@@ -133,6 +155,35 @@ function check(name, expected, got) {
   check("Start over: the strip and the rule as they were", [stripBefore, "customer first"],
     [await page.textContent("#strip"), await page.evaluate(() => document.querySelector(".sw.on").textContent)]);
   await shot("step-6-started-over");
+
+  // with demo seats: every seat taken by other visitors, the next one reads only (buttons off, the line of the demo)
+  if (seatMode.mode === "seat") {
+    const origin = new globalThis.URL(URL).origin;
+    const sam = "Basic " + Buffer.from(await page.evaluate(() => window.HOLIDAYRUSH.demoLogin.user + ":" + window.HOLIDAYRUSH.demoLogin.password)).toString("base64");
+    const holders = [];
+    for (let i = 0; i < 60; i++) {
+      const rc = await pw.request.newContext({ baseURL: origin });
+      const got = await (await rc.post("/api/holidayrush/morning/seat", { headers: { Authorization: sam } })).json();
+      holders.push(rc);
+      if (got.mode !== "seat") break;
+    }
+    const third = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    const page3 = await third.newPage();
+    page3.on("pageerror", e => errors.push(String(e)));
+    await page3.goto(URL, { waitUntil: "networkidle" });
+    await page3.waitForSelector("#list .row");
+    await page3.locator("#list .row").first().locator("summary").click();
+    const ro = await page3.evaluate(() => ({ line: document.getElementById("startOverLine").textContent,
+      decide: [...document.querySelectorAll(".decide")].every(b => b.disabled), startOver: document.getElementById("startOverButton").disabled }));
+    check("seats: every seat taken, the next visitor reads only: the line, Decide and Start over off",
+      ["All demo seats are busy \u2014 the page is read-only for now", true, true], [ro.line, ro.decide, ro.startOver]);
+    await page3.screenshot({ path: path.join(OUT, "step-7-read-only.png") });
+    await third.close();
+    for (const rc of holders) await rc.dispose();
+    const su = await pw.request.newContext({ baseURL: origin });
+    await su.post("/api/holidayrush/morning/seats", { headers: { Authorization: "Basic " + Buffer.from("superuser:SYS").toString("base64") }, data: { action: "free" } });
+    await su.dispose();
+  }
   check("no error in the page", [], errors);
   console.log("times, s: " + JSON.stringify(times));
   console.log(ok + " ok, " + failed + " failed");

@@ -23,7 +23,8 @@ XData BPL [ XMLNamespace = "http://www.intersystems.com/bpl" ]
  // the analysis SCO opened for this run (assigning context.issueId starts another one)
  set context.analysis = ##class(SC.Core.Data.Internal.IssueAnalysis).%OpenId(request.issueAnalysisId)
  set context.analysis.processName = request.targetProcess
- set result = {}.%FromJSON(##class(HolidayRush.Morning.Decisions).Options(context.issue.impactedObjectId))
+ // the options of the decision with their effects (for a demo seat's issue, counted once for every seat)
+ set result = {}.%FromJSON(##class(HolidayRush.Morning.Seats).AnalysisOptions(context.issue))
  if result.error '= "" $$$ThrowStatus($$$ERROR($$$GeneralError, result.error))
  // the text of the issue; saveWorkflowAnalysisToIssue saves it with the analysis (SC.Data.Issue.description holds 128 characters)
  set context.issue.description = result.issueDescription

@@ -13,7 +13,7 @@ git clone <this repository> holidayrush && cd holidayrush
 
 `./setup.sh` takes about 3 minutes once the images are downloaded and ends with `Ready.` and the address of Sam's page. The first run also downloads `intersystems/supplychainorchestrator-community:2026.1-1.7.3` (3.9 GB) and the InterSystems Web Gateway (0.3 GB) from containers.intersystems.com without a login: about 3 minutes more on a fast connection.
 
-`setup.sh` runs `docker compose up -d --build` and waits until the API answers. The build adds three custom objects to the SCO data model (`src/model/`), compiles the app into the `SC` namespace, loads the 17 CrunchCo CSV files of Monday 14 Dec (`dataset-monday/`, see [The data](#the-data-monday-14-dec-after-the-contest-snapshot)), rebuilds the SCO cubes and the app cubes, deploys the KPIs, creates Sam's user, the web applications of his page, the API and IRIS BI, loads the IRIS BI dashboard, adds the humidity feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the cubes of the Monday sheet. Other ports: `WEB_PORT=52774 SUPERSERVER_PORT=1973 ./setup.sh`. The contest snapshot of Friday 11 Dec (`dataset/`) instead of Monday: `DATASET=snapshot ./setup.sh`; back to Monday: `./setup.sh`.
+`setup.sh` runs `docker compose up -d --build` and waits until the API answers. The build adds three custom objects to the SCO data model (`src/model/`), compiles the app into the `SC` namespace, loads the 17 CrunchCo CSV files of Monday 14 Dec (`dataset-monday/`, see [The data](#the-data-monday-14-dec-after-the-contest-snapshot)), rebuilds the SCO cubes and the app cubes, deploys the KPIs, creates Sam's user, the web applications of his page, the API and IRIS BI, loads the IRIS BI dashboard, adds the humidity feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the cubes of the Monday sheet. Other ports: `WEB_PORT=52774 SUPERSERVER_PORT=1973 ./setup.sh`. The contest snapshot of Friday 11 Dec (`dataset/`) instead of Monday: `DATASET=snapshot ./setup.sh`; back to Monday: `./setup.sh`. An open demo for many visitors: `DEMO_SLOTS=12 ./setup.sh` (each visitor of the page decides on a seat of his own; with every seat busy the page is read only; `DEMO_SLOTS=0`, the default, is one page shared by everyone).
 
 Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
@@ -25,7 +25,7 @@ Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 4. CrunchCo rules: switch "customer first" to "cheapest" — the recommended option changes at once (the order up to the upper threshold, 950 units), from the SCO issue analysis; the line under the switch changes at once.
 5. Monday sheet (PDF): the IRIS BI dashboard "Holiday Rush / Monday sheet" as a PDF.
 
-"Start over" (top right) brings the page back to the morning. The same five steps in a browser without a window: `node tests/judge_path.js` (needs Node and Playwright; prints one `ok` or `FAIL` line per check and the time of each step).
+"Start over" (top right) brings the page back to the morning. On the open demo each visitor gets a seat of his own: what he decides there nobody else sees, and he never lands in another visitor's morning. The same five steps in a browser without a window: `node tests/judge_path.js` (needs Node and Playwright; prints one `ok` or `FAIL` line per check and the time of each step).
 
 ## The four tasks
 
@@ -63,7 +63,7 @@ Three consequences that are easy to miss:
 ./test.sh
 ```
 
-`./test.sh` checks the running app: it computes the expected numbers itself, from the CSV files of the data the app loaded (`dataset-monday/` or, after `DATASET=snapshot ./setup.sh`, `dataset/`) for tasks 1, 2 and 4, for the usable stock count and for the effects of Sam's options, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above. It also checks the weekend replay from the CSV files alone (`tests/check_weekend_replay.py`, below). One `ok` or `FAIL` line per check (550 checks on Monday, 528 on the snapshot), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
+`./test.sh` checks the running app: it computes the expected numbers itself, from the CSV files of the data the app loaded (`dataset-monday/` or, after `DATASET=snapshot ./setup.sh`, `dataset/`) for tasks 1, 2 and 4, for the usable stock count and for the effects of Sam's options, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3, and compares them with the answers of the checks above. It also checks the weekend replay from the CSV files alone (`tests/check_weekend_replay.py`, below). One `ok` or `FAIL` line per check (556 checks on Monday, 534 on the snapshot; with `DEMO_SLOTS=12`, 576 and 554), exit code 0 only when all are `ok`. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
 
 ## PDF of any IRIS BI dashboard
 

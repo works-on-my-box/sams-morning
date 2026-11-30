@@ -3,6 +3,7 @@
 # and waits until the API answers. Ports: WEB_PORT (default 52773), SUPERSERVER_PORT (default 1972).
 # SAM_PASSWORD: another password for Sam (default holidayrush), set on the running instance.
 # DATASET=snapshot: the contest snapshot of Friday 11 Dec instead of Monday 14 Dec (dataset-monday/, the default).
+# DEMO_SLOTS=12: seats for an open demo, each visitor decides on a seat of his own (0, the default: one shared page).
 set -e
 cd "$(dirname "$0")"
 command -v docker >/dev/null || { echo "Docker is required."; exit 1; }
@@ -15,6 +16,15 @@ for i in $(seq 1 120); do
   if [ "$code" = "200" ]; then
     if [ -n "$SAM_PASSWORD" ]; then
       docker compose exec -T -e SAM_PASSWORD -e DEMO_LOGIN sco iris session IRIS -U SC "##class(HolidayRush.Setup).SamPassword()"
+    fi
+    if [ "${DEMO_SLOTS:-0}" != "0" ]; then
+      # the demo seats are built one by one after the start: ready when none is building or waiting
+      echo "Building $DEMO_SLOTS demo seats..."
+      for j in $(seq 1 150); do
+        seats=$(docker compose exec -T webgateway curl -s -u superuser:SYS "http://localhost/api/holidayrush/morning/seats" 2>/dev/null || true)
+        if echo "$seats" | grep -q '"state":"ready"' && ! echo "$seats" | grep -q '"state":"building"\|"state":"resetting"\|"queued":true'; then break; fi
+        sleep 2
+      done
     fi
     echo "Ready."
     echo "Sam's page:        http://localhost:$WEB_PORT/holidayrush/ (no login)"

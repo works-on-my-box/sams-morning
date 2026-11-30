@@ -6,7 +6,8 @@
 /// Decides whose process is gone. A start over is selective: an issue Sam decided is deleted and the KPI issue step
 /// opens it again with a new analysis; an open issue whose analysis waits for Sam stays as it is; an open issue whose
 /// analysis failed or has not reached workflow in 60 s is closed and deleted. The rules go back to their defaults.
-/// The usable stock count is not run again: the data did not change.
+/// The usable stock count is not run again: the data did not change. With demo seats (DEMO_SLOTS above 0) the keeper also
+/// builds and starts over the seats, one at a time (HolidayRush.Morning.Seats).
 Class HolidayRush.Morning.Keeper Extends Ens.BusinessService
 {
 
@@ -23,6 +24,9 @@ Method OnProcessInput(pInput As %RegisteredObject, Output pOutput As %Registered
             do ..Run("request")
         } elseif ..IdleDue() {
             do ..Run("idle")
+        } else {
+            // the demo seats, when the app has them (DEMO_SLOTS): one seat built or started over per turn
+            do ##class(HolidayRush.Morning.Seats).Tick()
         }
     } catch ex {
         // a failed start over leaves the page usable: the state goes back to ready, the error stays in the event log

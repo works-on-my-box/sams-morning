@@ -4,13 +4,17 @@
 // fields. Every value goes into the page as text (textContent, new elements). Sam decides with POST /morning/decide:
 // the row and the strip change at once, SCO's confirmation comes into the row about 5 s later; the priority rule
 // (POST /morning/rules) changes the recommended option at once; Start over (POST /morning/start-over) is a request
-// to the keeper of the state, the page follows it until the decisions are ready again.
+// to the keeper of the state, the page follows it until the decisions are ready again. On the open demo each visitor
+// takes a seat first (POST /morning/seat, a cookie): the decisions, the rule and Start over are his seat's own; with
+// every seat busy the page is read only.
 "use strict";
 (function () {
   const cfg = window.HOLIDAYRUSH || {};
   const API = "/api/holidayrush";
   // the IRIS BI dashboard printed as Sam's Monday sheet (GET /bi/pdf)
   const MONDAY_SHEET = "Holiday Rush/Monday sheet";
+  // the video of the app, linked next to the read-only line of the demo when set
+  const VIDEO_URL = "";
   const SCREEN_HOUR = "07:00";
   // how often the list is read: while a Decide waits for SCO, while the page starts over, otherwise
   const POLL_DECIDING_MS = 2000, POLL_RESETTING_MS = 1000, POLL_IDLE_MS = 15000;
@@ -69,6 +73,7 @@
     scoText: {},     // decision -> the last SCO answer shown
     scoAnswer: {},   // decision -> the same answer, for the line of its fields
     mine: false,     // this page decided or started over: no "Decided here ... ago"
+    readOnly: false, // every demo seat is busy: the buttons are off
     timer: null
   };
 
@@ -76,7 +81,8 @@
   function call(path, method, body) {
     const headers = auth ? {Authorization: auth} : {};
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(API + path, {method: method || "GET", headers, credentials: "omit", body: body === undefined ? undefined : JSON.stringify(body)})
+    // same-origin: the cookie of the demo seat goes with the calls
+    return fetch(API + path, {method: method || "GET", headers, credentials: "same-origin", body: body === undefined ? undefined : JSON.stringify(body)})
       .then(r => r.text().then(text => {
         let json = null;
         try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
@@ -84,6 +90,7 @@
         if (!r.ok) {
           const e = new Error((json && (json.error || json.reason)) || (path + " answered " + r.status));
           e.status = r.status;
+          e.reason = json && json.reason;
           throw e;
         }
         return json;
@@ -111,8 +118,17 @@
     load();
   });
 
+  // the visitor's demo seat: his own (seat), none on a local install (shared), or none free (readOnly)
+  function takeSeat() {
+    // no answer about the seat: read only until the next read asks again
+    return call("/morning/seat", "POST").then(s => { S.readOnly = !!s && s.mode === "readOnly"; })
+      .catch(e => { if (e.login) throw e; S.readOnly = true; });
+  }
+  // a seat that is no longer the visitor's (given to another visitor, or freed after 30 minutes): take one again
+  const lost = e => e && e.reason === "seatLost" ? takeSeat() : Promise.resolve();
+
   function load() {
-    Promise.all([get("/dashboard"), get("/morning/numbers"), get("/morning/decisions")])
+    Promise.all([get("/dashboard"), get("/morning/numbers"), takeSeat().then(() => get("/morning/decisions"))])
       .then(([dash, count, dec]) => { S.dash = dash; S.count = count; S.dec = dec; render(); })
       .catch(e => {
         if (e.login) {
@@ -130,13 +146,14 @@
     S.timer = setTimeout(refresh, ms);
   }
   function refresh() {
-    return get("/morning/decisions").then(dec => {
+    // read only: a seat may have come free
+    return (S.readOnly ? takeSeat() : Promise.resolve()).then(() => get("/morning/decisions")).then(dec => {
       // while the keeper starts over, the rows Sam decided are reopened one by one: the list stays as it was until ready
       if (dec.state === "resetting" && S.dec) Object.assign(dec, {decisions: S.dec.decisions, strip: S.dec.strip, watch: S.dec.watch});
       S.dec = dec;
       renderDecisions();
     })
-      .catch(() => { /* the next read tries again */ })
+      .catch(e => lost(e).catch(() => {}) /* the next read tries again */)
       .finally(schedule);
   }
 
@@ -246,7 +263,7 @@
       t.append(el("div", "srow", el("span", "lbl", label), el("span", "val", lotsLine(s[key])),
         f ? el("span", "fri", "Fri " + lotsLine(f[key])) : null));
     }
-    t.append(el("p", "note", "Ship-by day: " + num(S.count.rules.minDays) + " days of shelf life left. These two lines together "
+    t.append(el("p", "note", "Ship-by day: " + num(S.count.rules.minDays) + " days of shelf life left. The last two lines together "
       + "are the \"Expiring inventory\" tile below."));
     return t;
   }
@@ -448,7 +465,7 @@
     b.append(el("p", "rec", same ? "Recommended: the same option under both rules \u00b7 from the SCO issue analysis"
       : "Recommended under '" + S.dec.priority + "' \u00b7 from the SCO issue analysis"));
     const ol = el("ol", "options");
-    const can = st.state === "open" && S.dec.state !== "resetting";
+    const can = st.state === "open" && S.dec.state !== "resetting" && !S.readOnly;
     for (const o of x.options || []) ol.append(option(x, o, d, can, st));
     b.append(ol);
     // "Issue in SCO": a line of its fields, then SCO's answer as it is
@@ -525,7 +542,7 @@
 
   // ---- Decide: the row and the strip change at once; SCO confirms in the row; a refusal puts them back
   function decide(x, o) {
-    if (S.pending[x.decision] || S.dec.state === "resetting") return;
+    if (S.pending[x.decision] || S.dec.state === "resetting" || S.readOnly) return;
     S.pending[x.decision] = {option: o.option, issue: x.issue};
     delete S.failed[x.decision];
     S.mine = true;
@@ -537,14 +554,14 @@
       .catch(e => {
         delete S.pending[x.decision];
         S.failed[x.decision] = (e.status ? e.status + " - " : "") + e.message;
-        return get("/morning/decisions").then(dec => { S.dec = dec; }).catch(() => {}).then(renderDecisions);
+        return lost(e).then(() => get("/morning/decisions")).then(dec => { S.dec = dec; }).catch(() => {}).then(renderDecisions);
       })
       .finally(schedule);
   }
 
   // ---- the priority rule: the recommended option changes at once (the analyses hold both), then the API confirms
   function setPriority(value) {
-    if (value === S.dec.priority) return;
+    if (value === S.dec.priority || S.readOnly) return;
     const before = S.dec.priority;
     S.dec.priority = value;
     for (const d of S.dec.decisions || []) {
@@ -558,25 +575,36 @@
       .then(dec => { S.dec = dec; renderDecisions(); })
       .catch(e => {
         $("priorityError").textContent = "The rule did not change: " + e.message;
-        return get("/morning/decisions").then(dec => { S.dec = dec; }).catch(() => { S.dec.priority = before; }).then(renderDecisions);
+        return lost(e).then(() => get("/morning/decisions")).then(dec => { S.dec = dec; }).catch(() => { S.dec.priority = before; }).then(renderDecisions);
       });
   }
 
   // ---- Start over: a request to the keeper of the state; the page follows it until the decisions are ready
   function startOver() {
-    if (S.dec && S.dec.state === "resetting") return;
+    if ((S.dec && S.dec.state === "resetting") || S.readOnly) return;
     S.mine = true;
     S.failed = {};
     S.dec.state = "resetting";
     renderDecisions();
-    call("/morning/start-over", "POST").catch(e => { $("startOverLine").textContent = "Start over failed: " + e.message; })
+    call("/morning/start-over", "POST").catch(e => { $("startOverLine").textContent = "Start over failed: " + e.message; return lost(e); })
       .finally(() => { clearTimeout(S.timer); S.timer = setTimeout(refresh, POLL_RESETTING_MS); });
   }
 
   function startOverLine() {
     const line = $("startOverLine"), dec = S.dec;
     line.textContent = "";
-    $("startOverButton").disabled = dec.state === "resetting";
+    $("startOverButton").disabled = dec.state === "resetting" || S.readOnly;
+    if (S.readOnly) {
+      line.append("All demo seats are busy \u2014 the page is read-only for now");
+      if (VIDEO_URL) {
+        const video = link("Watch the video", VIDEO_URL);
+        video.target = "_blank";
+        video.rel = "noopener";
+        line.append(" \u00b7 ", video);
+      }
+      line.hidden = false;
+      return;
+    }
     if (dec.state === "resetting") {
       const est = typeof dec.lastStartOverSeconds === "number" && dec.lastStartOverSeconds > 0 ? Math.ceil(dec.lastStartOverSeconds) : null;
       line.append("Starting over: SCO opens the decided issues again" + (est ? ", about " + num(est) + " s" : "") + "\u2026");
@@ -703,7 +731,7 @@
     for (const v of ["customer first", "cheapest"]) {
       const b = button(v, "sw" + (S.dec.priority === v ? " on" : ""), () => setPriority(v));
       b.setAttribute("aria-pressed", S.dec.priority === v ? "true" : "false");
-      b.disabled = S.dec.state === "resetting";
+      b.disabled = S.dec.state === "resetting" || S.readOnly;
       sw.append(b);
     }
     // under the switch: what the top decision recommends now and under the other value of the rule (from the analysis,
