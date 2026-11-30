@@ -128,6 +128,7 @@ curl -s -u sam:holidayrush -o monday-sheet.pdf "http://localhost:52773/api/holid
 ## Code
 
 - `Dockerfile`, `iris.script`, `docker-compose.yml`, `setup.sh` — the build and the one-step install; `webgateway/` — the web gateway configuration.
+- `module.xml` — the IPM package `sams-morning`: the same install into a running SCO with IPM, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco).
 - `src/HolidayRush/Setup.cls` — the install steps inside SCO: data model objects, data, cubes, KPIs, Sam's user and roles, web applications, the humidity service in the production.
 - `src/HolidayRush/Data/Loader.cls` — loads the CSV files into the SCO data model (`SC_Data`) with an explicit column map: the CSV headers differ from the SCO column names (`LocationId` → `siteLocationId`, `DeliveryDate` → `actualTimeOfArrival`, …).
 - `src/model/*.json` — the custom objects `HumidityReading`, `HumidityDay` and `MorningDecision` of the SCO data model, added through the SCO data model API.

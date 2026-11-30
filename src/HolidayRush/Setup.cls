@@ -283,6 +283,25 @@ ClassMethod Weather(file As %String)
     write "Humidity feed (", file, "): ", ##class(HolidayRush.Humidity.Feed).Run(), !
 }
 
+/// Takes the app's hosts out of the SCO production: the humidity feed, the analysis of Sam's decisions, its workflow
+/// role, the keeper and the Monday sheet service. The IPM package sams-morning calls it before it is uninstalled
+/// (module.xml), so that no host is left without its class; the data, the KPIs, the dashboards, Sam's user and the
+/// web applications stay.
+ClassMethod RemoveHosts() As %Status
+{
+    set names = $lb("HolidayRush.Humidity.Service", ##class(HolidayRush.Morning.Decisions).#PROCESS, ##class(HolidayRush.Morning.Decisions).#WORKFLOWROLE, "HolidayRush.Morning.Keeper", "HolidayRush.BI.SheetSync")
+    set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
+    set removed = 0
+    for i = prod.Items.Count():-1:1 {
+        if $listfind(names, prod.Items.GetAt(i).Name) do prod.Items.RemoveAt(i) set removed = removed + 1
+    }
+    set sc = prod.%Save()
+    if $$$ISOK(sc) set sc = prod.SaveToClass()
+    if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
+    write "Production hosts of the app removed: ", removed, ", ", $select($$$ISOK(sc): "production updated", 1: $system.Status.GetErrorText(sc)), !
+    quit sc
+}
+
 /// Adds the humidity feed to the running SCO production (it fetches on start, then hourly).
 ClassMethod AddHumidityService(callInterval As %Integer = 3600)
 {
@@ -322,12 +341,17 @@ ClassMethod CreateWebApp()
     write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
 }
 
-/// Rebuilds the SCO cubes the KPIs and the dashboard read from.
+/// Rebuilds the SCO cubes the KPIs and the dashboard read from. SCO synchronizes its own cubes once a minute; a cube
+/// it holds at that moment (ERROR #20005, the lock on the cube) is built again 5 s later, up to three tries.
 ClassMethod BuildCubes()
 {
     for cube = "SupplyShipmentCube", "SupplierDeliveryCube", "ProductInventoryCube", "WarehouseStockCube", "SalesOrderCube", "StoreOrderCube", "SalesOrderLineCube", "SalesShipmentCube", "HumidityCube", "HumidityDayCube", "MorningDecisionCube" {
-        set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
-        write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), !
+        for try = 1:1:3 {
+            set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
+            quit:($$$ISOK(sc) || '$system.Status.Equals(sc, 20005) || (try = 3))
+            hang 5
+        }
+        write "Cube ", cube, ": ", $select($$$ISOK(sc): "built", 1: $system.Status.GetErrorText(sc)), $select(try > 1: " (try "_try_": SCO was synchronizing the cube)", 1: ""), !
     }
 }
 

@@ -36,6 +36,10 @@
            applications, the humidity feed and the analysis of Sam's decisions in the SCO production, the decisions of the
            day as SCO issues and the Monday sheet -->
       <Invoke Class="HolidayRush.Setup" Method="Run" Phase="Configure" When="After"><Arg>${mgrdir}holidayrush</Arg></Invoke>
+
+      <!-- on uninstall, before the app classes go: the app's hosts leave the SCO production, so that none is left
+           without its class; the data, the KPIs, the dashboards, Sam's user and the web applications stay -->
+      <Invoke Class="HolidayRush.Setup" Method="RemoveHosts" Phase="Unconfigure" When="Before"/>
     </Module>
   </Document>
 </Export>
