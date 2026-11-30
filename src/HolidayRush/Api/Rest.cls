@@ -4,8 +4,9 @@
 /// usable stock count by date (HolidayRush.Morning.UsableStock): the three tiers of Sam's morning screen and the findings.
 /// GET /morning/decisions — Sam's decisions from their SCO issues (HolidayRush.Morning.Decisions): options with effects,
 /// baskets without a decision and decided, waiting. POST /morning/decide {"issue": uid, "option": "1"} — Sam's choice,
-/// through SCO workflow (needs the resource HolidayRush_Decide). GET /morning/issue/{uid} — the SCO answer for the
-/// issue of a decision, read only. POST /morning/start-over — the decisions open again (HolidayRush_Run, not Sam's).
+/// through SCO workflow (needs the resource HolidayRush_Decide). POST /morning/rules {"priority": "cheapest"} — the rule
+/// that picks the recommended option, customer first or cheapest (HolidayRush_Decide; SCO is not called).
+/// GET /morning/issue/{uid} — the SCO answer for the issue of a decision, read only. POST /morning/start-over — the decisions open again (HolidayRush_Run, not Sam's).
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample] — runs the humidity feed now (needs the resource HolidayRush_Run, not Sam's).
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
@@ -32,6 +33,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/numbers" Method="GET" Call="MorningNumbers"/>
 <Route Url="/morning/decisions" Method="GET" Call="MorningDecisions"/>
 <Route Url="/morning/decide" Method="POST" Call="MorningDecide"/>
+<Route Url="/morning/rules" Method="POST" Call="MorningRules"/>
 <Route Url="/morning/issue/:uid" Method="GET" Call="MorningIssue"/>
 <Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
@@ -218,6 +220,26 @@ ClassMethod MorningDecide() As %Status
     }
     if '$isobject(body) || $isobject(body.issue) || $isobject(body.option) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
     set answer = ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option)
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
+}
+
+/// POST /morning/rules, body {"priority": "customer first" | "cheapest"} — the rule that picks the recommended option
+/// of each decision; the analyses already hold the choice for both values, so SCO is not called. 400 another body.
+ClassMethod MorningRules() As %Status
+{
+    set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
+    try {
+        set body = {}.%FromJSON(body)
+    } catch {
+        set body = ""
+    }
+    set keys = 0
+    if $isobject(body) && (body.%ClassName(1) = "%Library.DynamicObject") {
+        set iter = body.%GetIterator()
+        while iter.%GetNext(.k) { set keys = keys + 1 }
+    }
+    if (keys '= 1) || (body.priority = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with priority only: customer first or cheapest"})
+    set answer = ##class(HolidayRush.Morning.Decisions).SetPriority(body.priority)
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 

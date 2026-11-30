@@ -4,7 +4,8 @@
 /// HolidayRush.Morning.DecisionAnalysis, which puts the options with their effects into the issue analysis and waits
 /// for Sam's choice through SCO workflow. Decide sends Sam's choice to SCO (the same call as
 /// POST /api/SC/scbi/v1/completeissueworkflow); the process then closes the issue, and Decide writes Sam as its
-/// resolution user (SCO workflow does not record who completed the task).
+/// resolution user (SCO workflow does not record who completed the task). Every SCO call goes through the named calls
+/// of HolidayRush.Morning.ScoCalls.
 /// Decision type 1, order now: a component the plan runs out of.
 Class HolidayRush.Morning.Decisions
 {
@@ -20,10 +21,22 @@ Parameter WORKFLOWROLE = "HolidayRush.Decisions";
 /// Days of the week an order placed today protects, from its arrival.
 Parameter WINDOWDAYS = 7;
 
-/// CrunchCo rule "priority": customer first (default) or cheapest; it picks the recommended option.
+/// CrunchCo rule "priority": customer first (default) or cheapest; it picks the recommended option of each decision
+/// from the choices its analysis holds for both values (recommendedBy), so a change needs no new analysis.
 ClassMethod Priority() As %String
 {
     quit $get(^HolidayRush("rules", "priority"), "customer first")
+}
+
+/// Sets the rule "priority" for Sam's page: customer first or cheapest, anything else 400. SCO is not called and no
+/// analysis runs again: the list marks the option the analysis holds for the value. Needs the resource
+/// HolidayRush_Decide. Returns [HTTP code, answer].
+ClassMethod SetPriority(value As %String) As %DynamicArray
+{
+    if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Setting the rules needs the resource HolidayRush_Decide"}]
+    if $isobject(value) || '$listfind($lb("customer first", "cheapest"), value) quit [400, {"reason": "badRequest", "error": "priority is customer first or cheapest"}]
+    set ^HolidayRush("rules", "priority") = value
+    quit [200, {"priority": (value)}]
 }
 
 /// Finds the decisions on the count and runs the SCO KPI issue step: an issue for each new decision, the issue of a
@@ -58,20 +71,21 @@ ClassMethod Refresh() As %DynamicObject
         set uid = $list(old, i)
         &sql(UPDATE SC_Data.MorningDecision SET state = 'gone' WHERE uid = :uid)
     }
-    set sc = ..Sco("%DeepSee.Utils", "%BuildCube", "MorningDecisionCube", 0, 0)
+    set sc = ##class(HolidayRush.Morning.ScoCalls).BuildCube()
     if $$$ISERR(sc) quit {"error": ("cube MorningDecisionCube: "_$system.Status.GetErrorText(sc))}
     // the SCO KPI issue step, the same code as POST /api/SC/scbi/v1/kpiissues (SCO also runs it every minute)
-    set update = ..Sco("SC.Core.API.KPI.IssueApiImpl", "UpdateKpiIssues", {"kpi": (..#KPI)})
+    set update = ##class(HolidayRush.Morning.ScoCalls).KpiStep()
     set out = {"decisions": ($listlength(keys)), "kpiIssues": (update), "analyses": []}
     // the issue analysis: SCO's own task (every minute) runs the KPI's analysis service for the issues it opens itself;
     // an issue opened here, or one whose analysis failed, gets one now (the analysis process writes the text of the
     // issue: Refresh does not save issues, so it cannot undo what the process saved)
     set kpi = ..#KPI
-    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT ID, uid FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ? AND status <> 'closed'", kpi)
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ? AND status <> 'closed'", kpi)
     while rs.%Next() {
-        set analysis = ..LatestAnalysis(rs.ID)
-        if '$isobject(analysis) || (analysis.status = "failed") {
-            set result = ..Sco("SC.Core.API.KPI.IssueApiImpl", "RunIssueAnalysis", rs.uid, {"processName": (..#PROCESS)})
+        // the status of its analysis as SCO answers for the issue (not read from SCO's internal tables)
+        set status = ..AnalysisStatus(##class(HolidayRush.Morning.ScoCalls).Issue(rs.uid))
+        if (status = "") || (status = "failed") {
+            set result = ##class(HolidayRush.Morning.ScoCalls).RunAnalysis(rs.uid)
             do out.analyses.%Push({"issue": (rs.uid), "run": (result)})
         }
     }
@@ -87,7 +101,7 @@ ClassMethod WaitForAnalyses(timeout As %Numeric = 20) As %Numeric
         set waiting = 0
         set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ? AND status <> 'closed'", kpi)
         while rs.%Next() {
-            if ..AnalysisStatus(..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", rs.uid)) '= "workflow" set waiting = waiting + 1
+            if ..AnalysisStatus(##class(HolidayRush.Morning.ScoCalls).Issue(rs.uid)) '= "workflow" set waiting = waiting + 1
         }
         quit:'waiting
         if $zh - start > timeout quit
@@ -106,16 +120,9 @@ ClassMethod AnalysisStatus(sco As %DynamicObject) As %String
     quit sco.latestAnalysis.status
 }
 
-/// The latest analysis of an issue (by its row id), or "".
-ClassMethod LatestAnalysis(issueRowId As %Integer) As SC.Core.Data.Internal.IssueAnalysis
-{
-    set id = ""
-    &sql(SELECT TOP 1 ID INTO :id FROM SC_Core_Data_Internal.IssueAnalysis WHERE issueId = :issueRowId ORDER BY ID DESC)
-    quit $select(id = "": "", 1: ##class(SC.Core.Data.Internal.IssueAnalysis).%OpenId(id))
-}
-
-/// The decisions of Sam's page from the SCO issues of the KPI: for each one the issue, its state, the options of
-/// its analysis with their effects; and the strip: baskets without a decision and decided, waiting.
+/// The decisions of Sam's page from the SCO issues of the KPI: for each one the issue, its state (open, deciding while a
+/// Decide waits for SCO, decided, closed), the options of its analysis with their effects; and the strip: baskets
+/// without a decision and decided, waiting.
 ClassMethod List() As %DynamicObject
 {
     set out = {"priority": (..Priority()), "decisions": [], "strip": {"decisions": 0, "made": 0, "withoutDecision": {"baskets": 0, "orders": 0, "plan": 0}, "decidedWaiting": {"baskets": 0}, "tooLateToday": {"baskets": 0}}}
@@ -130,21 +137,27 @@ ClassMethod List() As %DynamicObject
         // the latest issue of each decision
         continue:$listfind(seen, rs.decision)
         set seen = seen_$lb(rs.decision)
-        // the issue and its analysis as SCO answers for them (GET /api/SC/scdata/v1/issues/{uid})
-        set sco = ..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", rs.uid)
+        // the issue and its analysis as SCO answers for them (GET /api/SC/scdata/v1/issues/{uid}). While a Decide waits
+        // for SCO, SCO answers for that issue only once it has closed it (about 5 s): the row is deciding, from the
+        // answer SCO gave when Sam decided, and counts as decided
+        set mark = ..Deciding(rs.uid)
+        set sco = $select(mark '= "": {}.%FromJSON($list(mark, 4)), 1: ##class(HolidayRush.Morning.ScoCalls).Issue(rs.uid))
         set status = sco.status
-        set decided = (status = "closed") && (sco.resolutionType = "bpl") && (sco.resolutionUser '= "")
+        set decided = (mark = "") && (status = "closed") && (sco.resolutionType = "bpl") && (sco.resolutionUser '= "")
         set row = {"decision": (rs.decision), "type": (+rs.decisionType), "object": (rs.objectType), "id": (rs.objectId), "label": (rs.label),
             "baskets": (+rs.baskets), "basis": (rs.basis), "deadline": (rs.deadline), "issue": (rs.uid), "issueStatus": (status),
-            "state": ($select(decided: "decided", status = "closed": "closed", 1: "open")), "options": []}
+            "state": ($select(decided: "decided", mark '= "": "deciding", status = "closed": "closed", 1: "open")), "options": []}
+        if mark '= "" set row.deciding = {"option": ($list(mark, 1)), "user": ($list(mark, 2)), "seconds": (+$fnumber(..Now() - $list(mark, 3), "", 1))}
         set a = sco.latestAnalysis
         if $isobject(a) {
             set row.analysis = {"status": (a.status), "why": (a.rootCauseAnalysis), "impact": (a.impactAnalysis), "recommendation": (a.recommendation), "actionTaken": (a.actionTaken)}
             if a.supportingData '= "" set row.analysis.data = {}.%FromJSON(a.supportingData)
+            // the recommended option under the rule now: the analysis holds the choice for both values of the rule
+            set pick = $select($isobject(row.analysis.data) && $isobject(row.analysis.data.recommendedBy): row.analysis.data.recommendedBy.%Get(out.priority), 1: "")
             set iter = $select($isobject(a.scenarios): a.scenarios, 1: []).%GetIterator()
             while iter.%GetNext(, .sc) {
                 set o = {"option": (sc.optionNumber), "name": (sc.optionName), "description": (sc.description), "costImpact": (+sc.costImpact), "timeImpact": (+sc.timeImpact),
-                    "recommended": (+sc.recommended)}
+                    "recommended": ($select(pick '= "": (sc.optionNumber = pick), 1: +sc.recommended))}
                 if sc.supportingData '= "" set o.effect = {}.%FromJSON(sc.supportingData)
                 do row.options.%Push(o)
             }
@@ -152,7 +165,7 @@ ClassMethod List() As %DynamicObject
         if decided set row.decided = {"option": ($select($isobject(a): a.actionTaken, 1: "")), "user": (sco.resolutionUser), "note": (sco.resolutionNote)}
         do out.decisions.%Push(row)
         set out.strip.decisions = out.strip.decisions + 1
-        if decided {
+        if decided || (mark '= "") {
             set out.strip.made = out.strip.made + 1
             set out.strip.decidedWaiting.baskets = out.strip.decidedWaiting.baskets + rs.baskets
         } elseif status '= "closed" {
@@ -167,15 +180,36 @@ ClassMethod List() As %DynamicObject
 /// Sam's choice: sends <var>option</var> (the option number) for the issue <var>issueUid</var> to SCO workflow, the
 /// same call as POST /api/SC/scbi/v1/completeissueworkflow, waits until the analysis process has closed the issue
 /// and writes the user ($username, Sam) as its resolution user through the SCO data API (the same as
-/// PATCH /api/SC/scdata/v1/issues/{uid}). Needs the resource HolidayRush_Decide. Returns [HTTP code, answer].
+/// PATCH /api/SC/scdata/v1/issues/{uid}). SCO takes about 5 s; meanwhile the decision is marked deciding (one Decide
+/// per issue at a time, a second one gets 409; the list shows the row as deciding to every reader). Needs the resource
+/// HolidayRush_Decide. Returns [HTTP code, answer]; seconds: from the request to SCO's confirmation.
 ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
 {
+    set begin = $zh
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Deciding needs the resource HolidayRush_Decide"}]
     if '..IsIssueUid(issueUid) quit [400, {"reason": "badRequest", "error": "issue is the uid of a decision issue: letters, digits and dashes, up to 64 characters"}]
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
-    set sco = ..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", issueUid)
+    // one Decide per issue at a time: the lock is held until SCO has confirmed
+    lock +^HolidayRush("deciding", issueUid):0
+    if '$test quit [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
+    try {
+        set answer = ..DecideHeld(issueUid, id, option, begin)
+    } catch ex {
+        set answer = [500, {"error": (ex.DisplayString())}]
+    }
+    // the mark goes on every way out
+    kill ^HolidayRush("deciding", issueUid)
+    lock -^HolidayRush("deciding", issueUid)
+    quit answer
+}
+
+/// Decide with the lock of the issue held: the checks against SCO's answer for the issue, the deciding mark, the SCO
+/// call and the wait for the issue to close.
+ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, begin As %Numeric) As %DynamicArray [ Private ]
+{
+    set sco = ##class(HolidayRush.Morning.ScoCalls).Issue(issueUid)
     if (sco.status = "closed") || (..AnalysisStatus(sco) '= "workflow") quit [409, {"error": ("Issue "_issueUid_" does not wait for a decision"), "issueStatus": (sco.status), "analysisStatus": (..AnalysisStatus(sco))}]
     // SCO gets only the number of an option of the issue's latest analysis
     set options = [], iter = $select($isobject(sco.latestAnalysis.scenarios): sco.latestAnalysis.scenarios, 1: []).%GetIterator()
@@ -183,8 +217,11 @@ ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
     set found = 0, iter = options.%GetIterator()
     while iter.%GetNext(, .n) { if n = option set found = 1 }
     if 'found quit [400, {"reason": "notAnOption", "error": "option is the number of an option of the issue's analysis", "options": (options)}]
+    // the mark: until SCO confirms, every reader of the list sees the row as deciding and the strip counts it as decided
+    // (with SCO's answer for the issue as it is now: SCO holds that answer until it has closed the issue)
+    set ^HolidayRush("deciding", issueUid) = $lb(option, $username, ..Now(), sco.%ToJSON())
     set start = $zh
-    set result = ..Sco("SC.Core.API.KPI.IssueApiImpl", "CompleteWorkflow", issueUid, {"comment": ("Decided on Sam's morning page by "_$username), "selectedOption": (option)})
+    set result = ##class(HolidayRush.Morning.ScoCalls).Complete(issueUid, option)
     if '$isobject(result) || (result.Status = "Error") quit [400, {"error": "SCO did not take the choice", "sco": (result)}]
     set taken = $zh - start
     // the analysis process closes the issue (SCO workflow action); the row is read again each time
@@ -196,25 +233,45 @@ ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
         hang 0.02
     }
     if status '= "closed" quit [504, {"error": ("SCO has not closed issue "_issueUid_" in 10 s"), "issueStatus": (status)}]
-    set result = ..Sco("SC.Core.API.Data.IssueApiImpl", "UpdateIssue", issueUid, {"resolutionUser": ($username)})
-    set sco = ..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", issueUid)
+    set result = ##class(HolidayRush.Morning.ScoCalls).SetResolutionUser(issueUid)
+    set sco = ##class(HolidayRush.Morning.ScoCalls).Issue(issueUid)
     quit [200, {"issue": (issueUid), "status": (sco.status), "resolutionType": (sco.resolutionType), "resolutionUser": (sco.resolutionUser),
-        "option": ($select($isobject(sco.latestAnalysis): sco.latestAnalysis.actionTaken, 1: "")), "seconds": (+$fnumber($zh - start, "", 2)), "scoSeconds": (+$fnumber(taken, "", 2))}]
+        "option": ($select($isobject(sco.latestAnalysis): sco.latestAnalysis.actionTaken, 1: "")), "seconds": (+$fnumber($zh - begin, "", 2)), "scoSeconds": (+$fnumber(taken, "", 2))}]
+}
+
+/// The deciding mark of an issue while a Decide waits for SCO: $lb(option, user, since, SCO's answer for the issue
+/// when Sam decided), or "". A mark older than 30 s is not counted (its process is gone).
+ClassMethod Deciding(issueUid As %String) As %List
+{
+    set mark = $get(^HolidayRush("deciding", issueUid))
+    quit:(mark = "") ""
+    quit:(..Now() - $list(mark, 3) > 30) ""
+    quit mark
+}
+
+/// Seconds since 1840-12-31 UTC.
+ClassMethod Now() As %Numeric
+{
+    set ts = $ztimestamp
+    quit $piece(ts, ",") * 86400 + $piece(ts, ",", 2)
 }
 
 /// Start over: SCO closes every issue of the KPI that is not closed (its workflow task is cancelled) and deletes the
-/// issues of the KPI; then Refresh opens them again with new analyses. Needs the resource HolidayRush_Run (the SCO
-/// KPI issue step does not run for Sam, even with the roles of the SCO REST API).
+/// issues of the KPI; the rules go back to their defaults; then Refresh opens the issues again with new analyses.
+/// Needs the resource HolidayRush_Run (the SCO KPI issue step does not run for Sam, even with the roles of the SCO
+/// REST API).
 ClassMethod StartOver() As %DynamicArray
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit [403, {"error": "Start over needs the resource HolidayRush_Run (superuser has it; Sam decides only)"}]
     set kpi = ..#KPI, uids = ""
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, status FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = ?", kpi)
     while rs.%Next() {
-        if rs.status '= "closed" do ..Sco("SC.Core.API.KPI.IssueApiImpl", "CloseIssue", rs.uid, {"comment": "Start over on Sam's morning page"})
+        if rs.status '= "closed" do ##class(HolidayRush.Morning.ScoCalls).Close(rs.uid)
         set uids = uids_$lb(rs.uid)
     }
-    for i = 1:1:$listlength(uids) do ..Sco("SC.Core.API.Data.IssueApiImpl", "DeleteIssue", $list(uids, i))
+    for i = 1:1:$listlength(uids) do ##class(HolidayRush.Morning.ScoCalls).Delete($list(uids, i))
+    // the rules back to their defaults
+    kill ^HolidayRush("rules")
     quit [200, {"deleted": ($listlength(uids)), "refresh": (..Refresh())}]
 }
 
@@ -231,31 +288,7 @@ ClassMethod Issue(issueUid As %String) As %DynamicArray
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
-    quit [200, (..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", issueUid))]
-}
-
-/// Calls an SCO API implementation method in this process, as its REST route does: with the roles SCO gives its REST
-/// API (the privileged routine application HolidayRushSCO adds them for this call only, see
-/// HolidayRush.Setup.CreateScoCaller), its own %request and %response, and the output it writes for a REST answer
-/// sent nowhere. Sam himself has none of these roles: he cannot use the SCO REST API.
-ClassMethod Sco(class As %String, method As %String, args...) As %DynamicAbstractObject
-{
-    new $roles, %request, %response
-    do $system.Security.AddRoles("HolidayRushSCO")
-    set %request = ##class(%CSP.Request).%New()
-    set %response = ##class(%CSP.Response).%New()
-    set io = $io, result = "", err = ""
-    open "/dev/null":"W":1
-    use "/dev/null"
-    try {
-        set result = $classmethod(class, method, args...)
-    } catch ex {
-        set err = ex
-    }
-    use io
-    close "/dev/null"
-    if $isobject(err) throw err
-    quit result
+    quit [200, (##class(HolidayRush.Morning.ScoCalls).Issue(issueUid))]
 }
 
 /// The options of a decision (its key, e.g. 1-PART008) with their effects, for the issue analysis. Each effect is a
@@ -266,14 +299,15 @@ ClassMethod Sco(class As %String, method As %String, args...) As %DynamicAbstrac
 /// week, still short in the week, too late for any order today (before the arrival), short after the week before any
 /// order (with the last day of the next order); they add up to the decision's baskets. The order's units, dollars and
 /// arrival; for waiting, the baskets of the week lost by each day the order is placed later and the last day free of
-/// losses; for an order that makes another component run short, that component (otherComponent). Returns JSON.
-ClassMethod Options(key As %String, priority As %String = "") As %String [ Language = python ]
+/// losses; for an order that makes another component run short, that component (otherComponent). The recommended
+/// option under each value of the rule "priority" comes from the effects (recommendedBy in the analysis data); the
+/// recommended flag of the SCO options is the one for customer first, the default. Returns JSON.
+ClassMethod Options(key As %String) As %String [ Language = python ]
 {
 import datetime as D, json, math, iris
 
 me = iris.cls("HolidayRush.Morning.Decisions")
 count = iris.cls("HolidayRush.Morning.UsableStock")
-prio = priority or me.Priority()
 window = int(me._GetParameter("WINDOWDAYS"))
 kind, _, comp = key.partition("-")
 if kind != "1":
@@ -400,11 +434,15 @@ options.append({"number": "3", "name": "Wait - {}free until {}".format("by the p
                                 "differ.").format(
                     below, fmt(iso(free_until)), week, ", ".join("{} {}".format(day(iso(d)), n) for d, n in sorted(lost.items())),
                     ", ".join("{} {}".format(day(d), rnd(s)) for d, s in sorted(short.items()) if arrival <= d < end))})
-pick = "1" if prio == "customer first" else "2"
-if pick not in [o["number"] for o in options]:
-    pick = options[0]["number"]
+# the recommended option under each value of the rule "priority", from the effects: customer first closes the most
+# baskets in the week (the cheaper one on a tie); cheapest is the order with the fewest dollars (the one that closes
+# more on a tie). Waiting is the same order placed later, not a cheaper one: it is not an option under cheapest.
+orders = [o for o in options if o["effect"]["units"] > 0]
+by = {"customer first": min(options, key=lambda o: (-o["effect"]["closes"], o["effect"]["usd"], int(o["number"])))["number"]}
+by["cheapest"] = min(orders, key=lambda o: (o["effect"]["usd"], -o["effect"]["closes"], int(o["number"])))["number"] if orders else by["customer first"]
+recommendation = "Customer first: option {}. Cheapest: option {}.".format(by["customer first"], by["cheapest"])
 for o in options:
-    o["recommended"] = 1 if o["number"] == pick else 0
+    o["recommended"] = 1 if o["number"] == by["customer first"] else 0
     o["costImpact"] = o["effect"]["usd"]
     o["timeImpact"] = lead if o["effect"]["units"] else 0
     o["feasibility"] = 1
@@ -435,16 +473,17 @@ impact = ("{} plan baskets ({}). An order placed today arrives {}; {}: {} basket
     upper / max(need) if need else 0, upper / min(need) if need else 0, num(round(min(need))) if need else 0, num(round(max(need))) if need else 0,
     ", so an order up to it leaves {} of them short".format(num(to_upper["effect"]["remains"])) if to_upper and to_upper["effect"]["remains"] else "")
 data = {"key": key, "baskets": total, "basis": "plan", "cantSave": cant, "window": [arrival.isoformat(), last.isoformat()],
-        "inWindow": in_week, "afterWindow": after_week, "priority": prio, "delay": "cautious"}
+        "inWindow": in_week, "afterWindow": after_week, "recommendedBy": by, "recommendedFlagFor": "customer first", "delay": "cautious"}
 title = "Order now: {} {}, {} plan baskets short, decide by {}".format(comp, f["name"], num(total), fmt(iso(f["deadline"])))
 # the fields of the SCO analysis hold 512 characters (option name 64, issue description 128): a longer text is an error
-long = [n for n, v in [("rootCause", why), ("impact", impact)] + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+        + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
 long += ["option name " + o["number"] for o in options if len(o["name"]) > 64]
 long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
 if long:
     return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
 return json.dumps({"key": key, "issueDescription": title[:128], "severity": 3 if f["deadlineToday"] else 2, "urgency": 3 if f["deadlineToday"] else 1,
-                   "rootCause": why, "impact": impact, "recommendation": pick, "supportingData": data, "options": options})
+                   "rootCause": why, "impact": impact, "recommendation": recommendation, "supportingData": data, "options": options})
 }
 
 }

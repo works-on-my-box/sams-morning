@@ -11,12 +11,16 @@ up to the upper threshold, option 3 waits. Four numbers in plan baskets: closed 
 late for any order today (before the arrival), short after the week before any order (with the last day of the next
 order); they add up to the decision's baskets. For waiting, the baskets of the week lost by each later order day and
 the last day free of losses; for an order that makes another component run short sooner, that component.
+The recommended option under each value of the rule priority (customer first, cheapest) is computed here from the
+effects; a change of the rule marks it at once, with no new analysis. Decide takes only an option of the analysis; while
+SCO takes the choice (about 5 s) the list shows the row as deciding and a second Decide gets 409.
 The run starts over (the issues of the KPI deleted and opened again), decides as Sam and starts over at the end.
 """
 import json
 import math
 import os
 import sys
+import threading
 import time
 import urllib.parse
 from datetime import date, timedelta
@@ -162,9 +166,6 @@ def run(t):
         rec = [s.get("optionNumber") for s in scenarios if s.get("recommended")]
         t.check(NAME + key + ": SCO analysis by the KPI's analysis service, waiting for workflow, 2 options or more, one recommended",
                 (PROCESS, "workflow", True, 1), (a.get("processName"), a.get("status"), len(scenarios) >= 2, len(rec)))
-        priority = decisions(t, sam).get("priority")
-        t.check(NAME + key + ": recommended option for the rule '{}'".format(priority),
-                ["1" if priority == "customer first" else "2"], rec)
 
         # the effects equal the count with the option's order added
         want = expected_options(t.csv, key, f, as_of)
@@ -195,6 +196,36 @@ def run(t):
         texts += [(s.get("description") or "", 512) for s in scenarios] + [(s.get("optionName") or "", 64) for s in scenarios]
         t.check(NAME + key + ": the texts of the analysis fit the SCO fields and end whole",
                 True, all(0 < len(x) <= n and (n == 64 or x.endswith(".")) for x, n in texts))
+
+        # the recommended option under each value of the rule priority, from the effects: customer first closes the most
+        # baskets in the week (the cheaper one on a tie); cheapest is the order with the fewest dollars (the one that closes
+        # more on a tie; waiting is not an order)
+        by_rule = {"customer first": min(want, key=lambda n: (-want[n]["closes"], want[n]["usd"], int(n)))}
+        orders = [n for n in want if want[n]["units"] > 0]
+        by_rule["cheapest"] = min(orders, key=lambda n: (want[n]["usd"], -want[n]["closes"], int(n))) if orders else by_rule["customer first"]
+        try:
+            data = json.loads(a.get("supportingData") or "{}")
+        except ValueError:
+            data = {}
+        t.check(NAME + key + ": the analysis holds the recommended option under both values of the rule priority, from the effects; SCO's flag is the one for customer first",
+                (by_rule, "customer first", "Customer first: option {}. Cheapest: option {}.".format(by_rule["customer first"], by_rule["cheapest"]),
+                 [by_rule["customer first"]]),
+                (data.get("recommendedBy"), data.get("recommendedFlagFor"), a.get("recommendation"), rec))
+        # the rule changes the recommended option at once: SCO is not called, no new analysis
+        for rule in ("cheapest", "customer first"):
+            asked = time.time()
+            status, _ = t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body={"priority": rule})
+            took = time.time() - asked
+            now = decisions(t, sam)
+            r = {x["decision"]: x for x in now["decisions"]}.get(key, {})
+            same = sco_issue(t, uid).get("latestAnalysis") or {}
+            t.check(NAME + key + ": rule priority '{}': answer within 0.3 s, the list marks the option the analysis holds for it, the analysis is the same".format(rule),
+                    (200, True, rule, [(data.get("recommendedBy") or {}).get(rule)], (a.get("recordCreatedTime"), "workflow")),
+                    (status, took < 0.3, now.get("priority"), [o.get("option") for o in r.get("options", []) if o.get("recommended")],
+                     (same.get("recordCreatedTime"), same.get("status"))))
+        bad = {"another value": {"priority": "fastest"}, "another key": {"priority": "cheapest", "delay": "normal"}, "no body": None, "a list": ["cheapest"]}
+        t.check_map(NAME + "rule priority: another value or another body: 400", {n: 400 for n in bad},
+                    {n: t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body=b)[0] for n, b in bad.items()})
 
         # Sam's page shows what SCO holds
         row = {r["decision"]: r for r in decisions(t, sam)["decisions"]}.get(key, {})
@@ -235,11 +266,31 @@ def run(t):
                     {n: (t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": v, "option": "1"})[0],
                          t.call("/api/holidayrush/morning/issue/" + urllib.parse.quote(v, safe=""), auth=sam)[0]) for n, v in bad.items()})
 
-        # Decide: the last button is Sam's
+        # Decide: the last button is Sam's; SCO takes about 5 s, the page does not wait for it
         before = decisions(t, sam)["strip"]
         option = rec[0] if rec else "1"
-        status, answer = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})
+        done = {}
+        first = threading.Thread(target=lambda: done.setdefault("answer", t.call("/api/holidayrush/morning/decide", auth=sam, method="POST",
+                                                                                   body={"issue": uid, "option": option})))
+        first.start()
+        time.sleep(1.0)
+        asked = time.time()
+        mid = decisions(t, sam)
+        list_s = time.time() - asked
+        second = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})[0]
+        first.join(30)
+        status, answer = done.get("answer", (None, {}))
+        row = {r["decision"]: r for r in mid["decisions"]}.get(key, {})
+        strip = mid["strip"]
+        t.check(NAME + key + ": 1 s into Decide the list answers at once, the row is deciding with the option, the strip counts it as decided",
+                (True, "deciding", option, "sam", f["baskets"], f["baskets"], 1),
+                (list_s < 1.0, row.get("state"), (row.get("deciding") or {}).get("option"), (row.get("deciding") or {}).get("user"),
+                 before.get("withoutDecision", {}).get("baskets", 0) - strip.get("withoutDecision", {}).get("baskets", 0),
+                 strip.get("decidedWaiting", {}).get("baskets", 0) - before.get("decidedWaiting", {}).get("baskets", 0),
+                 strip.get("made", 0) - before.get("made", 0)))
+        t.check(NAME + key + ": a second Decide of the same issue while SCO takes the first: 409", 409, second)
         t.check(NAME + key + ": Sam decides option " + option, 200, status)
+        t.check(NAME + key + ": SCO confirms the choice within 8 s of Decide", True, isinstance(answer, dict) and 0 < answer.get("seconds", 99) <= 8)
         sco = sco_issue(t, uid)
         a = sco.get("latestAnalysis") or {}
         t.check(NAME + key + ": SCO issue closed by the workflow action, Sam as the resolution user",

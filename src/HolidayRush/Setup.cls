@@ -165,8 +165,8 @@ ClassMethod DemoLogin(on As %Boolean = 1, password As %String = {..#SAMPASSWORD}
 /// its application role SC_SC_KPI_Select; scdata: SC_SC_API_CRUD and SC_SC_Dictionary_All) and HolidayRushSCORun,
 /// SQL SELECT on the two production tables SCO reads for the state of an analysis process run (without it the SCO
 /// answer for an issue under analysis is "Error getting status of Custom Business Process run"). They are added only
-/// while HolidayRush.Morning.Decisions calls an SCO API method for Sam's page (Decisions.Sco) and only for a user with
-/// the resource HolidayRush_Decide.
+/// during one of the named SCO calls of HolidayRush.Morning.ScoCalls, the only routine of the application, and only for
+/// a user with the resource HolidayRush_Decide.
 ClassMethod CreateScoCaller()
 {
     new $namespace
@@ -179,7 +179,7 @@ ClassMethod CreateScoCaller()
     set name = "HolidayRushSCO"
     if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
     set props("Type") = 4
-    set props("Routines") = "HolidayRush.Morning.Decisions:SC:1"
+    set props("Routines") = "HolidayRush.Morning.ScoCalls:SC:1"
     set props("MatchRoles") = ":SC_SC_API_Analytics:SC_SC_KPI_Select:SC_SC_API_CRUD:SC_SC_Dictionary_All:HolidayRushSCORun"
     set props("Resource") = "HolidayRush_Decide"
     set props("Enabled") = 1
