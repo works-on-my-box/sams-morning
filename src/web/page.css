@@ -43,7 +43,7 @@ main,.rules{padding:8px 20px 24px}
 .cell{flex:1 1 0;min-width:64px}
 .cell b{display:block;font-size:20px;line-height:1.15}
 .cell .lbl{display:block;font-size:12px;color:var(--muted)}
-.cell.good b{color:var(--ok);font-size:16px;line-height:1.5}
+.cell.word b{font-size:16px;line-height:1.5}
 .arrow{color:var(--muted);align-self:center;font-size:14px}
 .sep{border-left:1px solid var(--line);margin:0 4px}
 .big{margin-top:6px}
@@ -58,6 +58,7 @@ main,.rules{padding:8px 20px 24px}
 .strip{margin:10px 0 0;background:#e8eefc;border-radius:8px;padding:7px 14px;font-size:13px}
 .strip>span+span::before{content:"\00a0\00b7\00a0";color:var(--muted)}
 .strip .cap{color:var(--muted)}
+.stripNote{margin:4px 14px 0}
 
 /* the list of decisions */
 .list{margin-top:8px}
@@ -85,8 +86,9 @@ main,.rules{padding:8px 20px 24px}
 .opt.chosen{border-color:var(--accent)}
 .chosenBadge{color:var(--accent);background:#e8eefc}
 .row.watch .kind{color:var(--fri)}
-.due{flex:0 0 auto;font-size:13px;font-weight:600;white-space:nowrap}
+.due{flex:0 0 auto;font-size:13px;font-weight:600;white-space:nowrap;text-align:right}
 .row.today .due{color:var(--today);background:var(--todaybg);border-radius:4px;padding:0 6px}
+.due .dueWhy{display:block;max-width:330px;white-space:normal;font-size:11px;font-weight:400;line-height:1.25;color:var(--muted);text-align:right}
 .body{padding:0 14px 12px 40px}
 .body p{margin:4px 0}
 .why{max-width:1050px}
@@ -108,6 +110,8 @@ main,.rules{padding:8px 20px 24px}
 .wait .c small{display:block;color:var(--muted);font-size:11px;white-space:nowrap}
 .links{margin-top:6px;font-size:13px}
 .links a{margin-right:14px}
+.scoHead{font-size:12px;font-weight:600;max-width:1050px;overflow-wrap:anywhere}
+.scoNote{font-size:12px;color:var(--muted)}
 pre.sco{background:#f6f7f9;border:1px solid var(--line);border-radius:6px;padding:8px;font-size:11px;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;max-width:1050px}
 .more summary{cursor:pointer;color:var(--accent);font-size:13px;margin:4px 0}
 
@@ -132,6 +136,7 @@ td.n,th.n{text-align:right}
 .rules td,.rules th{padding:8px 10px;vertical-align:top}
 .rules td:first-child{font-weight:600;width:30%}
 .rules td.v{width:22%}
+.topNow{margin-top:6px;font-size:12px;color:var(--ok);font-weight:600}
 
 @media (max-width:900px){
   .tiers{grid-template-columns:1fr}

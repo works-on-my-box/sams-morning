@@ -93,17 +93,24 @@ function check(name, expected, got) {
     [sco.status, sco.resolutionUser, ((sco.latestAnalysis || {}).scenarios || []).length]);
   await shot("step-3-decided");
 
-  // 4. CrunchCo rules: customer first -> cheapest; the recommended option changes at once
+  // 4. CrunchCo rules: customer first -> cheapest; the recommended option changes at once, and so does the line under
+  // the switch on the same tab
   await page.click("#tabRules");
   const recommended = () => top().evaluate(r => r.querySelector(".opt.recommended b").textContent);
   const before = await recommended();
+  const lineBefore = await page.textContent("#rules .topNow");
   t0 = Date.now();
   await page.locator(".sw", { hasText: "cheapest" }).click();
   const after = await recommended();
+  const lineAfter = await page.textContent("#rules .topNow");
   times.priority = (Date.now() - t0) / 1000;
   const caption = await top().evaluate(r => r.querySelector(".rec").textContent);
   check("4. cheapest: another option recommended at once, from the SCO issue analysis", [true, "Recommended under 'cheapest' · from the SCO issue analysis"],
     [before !== after, caption]);
+  check("4. the line under the switch: the top decision's option now, at once, and the one under the other rule",
+    ['Top decision now recommends: ' + before + ' (under "cheapest": ' + after + ')',
+      'Top decision now recommends: ' + after + ' (under "customer first": ' + before + ')'],
+    [lineBefore, lineAfter]);
   await shot("step-4-rules-cheapest");
   await page.click("#tabToday");
 

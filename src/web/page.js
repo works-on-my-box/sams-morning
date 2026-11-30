@@ -67,6 +67,7 @@
     open: new Set(), // rows opened by Sam
     sco: new Set(),  // rows with the SCO answer shown
     scoText: {},     // decision -> the last SCO answer shown
+    scoAnswer: {},   // decision -> the same answer, for the line of its fields
     mine: false,     // this page decided or started over: no "Decided here ... ago"
     timer: null
   };
@@ -204,9 +205,9 @@
       cell(num(o.week.orders), "orders due", f && num(f.week.orders)), arrow(),
       cell(num(o.fromStock.orders), "ship from the shelf", f && num(f.fromStock.orders)), arrow(),
       cell(num(o.waitingShipments.orders), "wait for shipments in transit", f && num(f.waitingShipments.orders)), arrow(),
-      cell(covered(o.short), o.short.orders === 0 ? "nothing short" : "cannot be made", f && covered(f.short), o.short.orders === 0 ? "good" : ""),
+      cell(covered(o.short), o.short.orders === 0 ? "nothing short" : "cannot be made", f && covered(f.short), o.short.orders === 0 ? "word" : ""),
       el("span", "sep"),
-      cell(num(o.pastDue.orders), "past their ship date", f && num(f.pastDue.orders))));
+      cell(num(o.pastDue.orders), "past their ship date, still open", f && num(f.pastDue.orders), o.pastDue.orders > 0 ? "warn" : "")));
     const s = S.dash.safety;
     if (s && s.weekShort && s.weekShort.orders === 0 && o.week.orders > 0) {
       t.append(el("p", "note", "All " + num(o.week.orders) + " ship even if every one of the " + num(s.shipmentsMoved)
@@ -245,8 +246,8 @@
       t.append(el("div", "srow", el("span", "lbl", label), el("span", "val", lotsLine(s[key])),
         f ? el("span", "fri", "Fri " + lotsLine(f[key])) : null));
     }
-    t.append(el("p", "note", "Ship-by day: " + num(S.count.rules.minDays) + " days of shelf life left. The second and the "
-      + "third together are the task 4 indicator below (expiring inventory)."));
+    t.append(el("p", "note", "Ship-by day: " + num(S.count.rules.minDays) + " days of shelf life left. These two lines together "
+      + "are the \"Expiring inventory\" tile below."));
     return t;
   }
 
@@ -268,12 +269,16 @@
     }
     const b = v => el("b", null, v);
     const wd = s.withoutDecision, dw = s.decidedWaiting, z = s.tooLateToday ? s.tooLateToday.baskets : 0;
+    // under the strip once a decision is made: what "decided, waiting" means
+    const note = $("stripNote");
+    note.textContent = "A decision moves its baskets from \"without a decision\" to \"decided, waiting\": they are planned for, not yet built.";
+    note.hidden = !(s.made > 0);
     return [
       el("span", null, "Decisions: ", b(num(s.made)), " of " + num(s.decisions) + " made"),
       el("span", null, "without a decision: ", b(num(wd.baskets)), " baskets (orders " + num(wd.orders) + " \u00b7 plan " + num(wd.plan) + ")"),
       el("span", null, "decided, waiting: ", b(num(dw.baskets)),
-        dw.coveredToday || dw.nextOrderBy ? el("span", "cap", " (covered by today's order: " + num(dw.coveredToday)
-          + (dw.nextOrderBy ? " \u00b7 next order by " + dm(dw.nextOrderBy) : "") + ")") : null),
+        dw.coveredToday || dw.nextOrderBy ? el("span", "cap", " (today's order covers " + num(dw.coveredToday)
+          + (dw.nextOrderBy ? " \u00b7 next order due by " + wdm(dw.nextOrderBy) : "") + ")") : null),
       el("span", null, "too late for any decision today: ", b(z ? num(z) + " baskets" : "none"))];
   }
 
@@ -347,12 +352,13 @@
     return x.label + " \u00b7 " + num(x.baskets) + " baskets";
   }
 
+  // what an order closes: the short plan baskets of the week it protects
+  const closesLine = (e, d) => "closes " + num(e.closes) + " short baskets" + (d.window ? " of " + range(d.window[0], d.window[1]) : "");
+
   // the main effect of an option, in one line
   function mainEffect(x, o) {
     const e = o.effect || {}, d = (x.analysis && x.analysis.data) || {};
-    if (x.type === 1 && e.freeUntil === undefined) {
-      return "closes " + num(e.closes) + (d.window ? " of " + range(d.window[0], d.window[1]) : "") + " \u00b7 " + usd(e.usd);
-    }
+    if (x.type === 1 && e.freeUntil === undefined) return closesLine(e, d) + " \u00b7 " + usd(e.usd);
     if (x.type === 1) return "free until " + wdm(e.freeUntil);
     return facts(x, o, d)[0];
   }
@@ -384,6 +390,21 @@
     return {state: "open"};
   }
 
+  // why the last day of an order is that day, by the rule of the count: today when usable stock is below the lower
+  // threshold; otherwise the supplier's lead time and cautious delay before the first short day (the numbers of "why"),
+  // today when that day is already past
+  function dueWhy(x) {
+    const f = x.type === 1 ? S.finding[x.decision] : null;
+    if (!f) return null;
+    if (f.belowLower) {
+      return "last day to order: today, usable on hand " + num(f.usableOnHand) + " is below the lower threshold " + num(Math.round(f.lowerThreshold));
+    }
+    if (!f.firstShortDay || typeof f.leadDays !== "number") return null;
+    const allow = ((S.count.suppliers || {})[f.supplier] || {}).allowanceDays || 0;
+    const rule = "lead " + days(f.leadDays - allow) + " + " + days(allow) + " cautious delay before the first short day " + wdm(f.firstShortDay);
+    return f.orderBy && f.orderBy < S.count.asOf ? "last day to order: today; " + rule + " was " + wdm(f.orderBy) : "last day to order: " + rule;
+  }
+
   function row(x) {
     const st = stateOf(x);
     const today = !!x.deadlineToday;
@@ -410,8 +431,9 @@
       if (rec) what.append(el("span", "line rec1", "Recommended: " + rec.name + " \u00b7 " + mainEffect(x, rec)));
     }
     if (S.failed[x.decision]) what.append(el("span", "line failed", "Not decided: " + S.failed[x.decision]));
+    const why = dueWhy(x);
     r.append(el("summary", null, el("span", "kind", KIND[x.type] || "Decision"), what,
-      el("span", "due", today ? "today" : "by " + wdm(x.deadline))));
+      el("span", "due", today ? "today" : "by " + wdm(x.deadline), why ? el("small", "dueWhy", why) : null)));
     r.append(body(x, st));
     return r;
   }
@@ -429,10 +451,11 @@
     const can = st.state === "open" && S.dec.state !== "resetting";
     for (const o of x.options || []) ol.append(option(x, o, d, can, st));
     b.append(ol);
-    const pre = el("pre", "sco");
-    pre.hidden = !S.sco.has(x.decision);
-    b.append(el("div", "links", link("Issue in SCO", "#", () => issue(x, pre, true))), pre);
-    if (!pre.hidden) issue(x, pre, false);
+    // "Issue in SCO": a line of its fields, then SCO's answer as it is
+    const box = el("div", "scoBox", el("p", "scoHead"), el("p", "scoNote"), el("pre", "sco"));
+    box.hidden = !S.sco.has(x.decision);
+    b.append(el("div", "links", link("Issue in SCO", "#", () => issue(x, box, true))), box);
+    if (!box.hidden) issue(x, box, false);
     return b;
   }
 
@@ -444,8 +467,7 @@
     const u = v => none(v) ? "none" : num(v.units) + " units \u00b7 " + usd(v.usd);
     const l = v => none(v) ? "none" : lotsLine(v);
     if (x.type === 1 && e.freeUntil === undefined) {
-      out.push(num(e.units) + " units", usd(e.usd), "arrives " + wdm(e.arrival),
-        "closes " + num(e.closes) + (d.window ? " of " + range(d.window[0], d.window[1]) : ""),
+      out.push(num(e.units) + " units", usd(e.usd), "arrives " + wdm(e.arrival), closesLine(e, d),
         "stays short " + num(e.remains), "cannot be saved " + num(e.cantSave),
         "after the week " + num(e.beyond) + ", next order by " + wdm(e.nextOrderBy));
     } else if (x.type === 1) {
@@ -571,15 +593,35 @@
     line.hidden = true;
   }
 
-  // "Issue in SCO": the answer of the SCO data API for the issue, as it is
-  function issue(x, pre, toggle) {
-    if (toggle && !pre.hidden) { pre.hidden = true; S.sco.delete(x.decision); return; }
-    pre.hidden = false;
+  // "Issue in SCO": the answer of the SCO data API for the issue, as it is, under a line of its fields (a field the
+  // answer does not have is left out of the line)
+  function issue(x, box, toggle) {
+    if (toggle && !box.hidden) { box.hidden = true; S.sco.delete(x.decision); return; }
+    box.hidden = false;
     S.sco.add(x.decision);
+    const head = box.querySelector(".scoHead"), note = box.querySelector(".scoNote"), pre = box.querySelector("pre.sco");
+    const show = answer => {
+      const a = answer || {}, parts = [];
+      if (a.uid) parts.push("SCO issue " + a.uid);
+      if (a.status) parts.push("status " + a.status);
+      if (a.resolutionUser) parts.push("resolved by " + a.resolutionUser);
+      const sc = a.latestAnalysis && Array.isArray(a.latestAnalysis.scenarios) ? a.latestAnalysis.scenarios : [];
+      if (sc.length) parts.push("options " + sc.map(s => s.optionNumber + ". " + s.optionName).join("; "));
+      head.textContent = parts.join(" \u00b7 ");
+      head.hidden = !parts.length;
+      note.textContent = "SCO stamps the real time of the click (UTC); the page shows the data's day, " + longDay(S.count.asOf) + ".";
+      note.hidden = !answer;
+    };
     const closing = stateOf(x).state === "deciding" ? "SCO is closing this issue\n" : "";
+    show(S.scoAnswer[x.decision]);
     pre.textContent = closing + (S.scoText[x.decision] || "Loading the SCO answer for issue " + x.issue + "\u2026");
     get("/morning/issue/" + encodeURIComponent(x.issue))
-      .then(answer => { S.scoText[x.decision] = JSON.stringify(answer, null, 1); pre.textContent = closing + S.scoText[x.decision]; })
+      .then(answer => {
+        S.scoAnswer[x.decision] = answer;
+        S.scoText[x.decision] = JSON.stringify(answer, null, 1);
+        show(answer);
+        pre.textContent = closing + S.scoText[x.decision];
+      })
       .catch(e => { pre.textContent = "The SCO answer could not be read: " + e.message; });
   }
 
@@ -602,7 +644,7 @@
     const pct = v => typeof v === "number" ? v.toFixed(1) + "%" : "-";
     const tiles = el("div", "tiles");
     for (const [name, value, note] of [
-      ["Late store orders", num(k.lateStoreOrders), "delivered or expected more than a day after the promised date"],
+      ["Late store orders", num(k.lateStoreOrders), "all store orders in the data, delivered or expected more than a day after the promised date (task 4)"],
       ["Expiring inventory", pct(ex.pct), num(ex.expiredUnits) + " expired + " + num(ex.tooSoonToShipUnits) + " too soon to ship, of " + num(ex.inStockUnits) + " units"],
       ["Supplier on-time", pct(so.pct), num(so.onTime) + " of " + num(so.delivered) + " deliveries, " + num(so.late) + " late"],
       ["Very damp hours ahead", num(k.veryDampHoursAhead), "forecast hours at " + (d.rules ? d.rules.veryDampFrom : 90) + "%+ humidity"],
@@ -621,7 +663,7 @@
         d.nextLots.map(l => [l.item + " " + (l.name || ""), l.nextGoodLotExpires || "none", num(l.unitsExpired), num(l.unitsTooSoonToShip)]))),
       el("div", "card", el("h3", null, "Expiring stock by category"), table([["Category"], ["Expiring", 1], ["Units", 1], ["In stock", 1]],
         d.expiringByCategory.slice().sort((a, b) => b.pct - a.pct).map(c => [c.label, pct(c.pct), num(c.part), num(c.whole)]))),
-      el("div", "card", el("h3", null, "Late orders by store"), table([["Store"], ["Late orders", 1]],
+      el("div", "card", el("h3", null, "Late orders by store \u2014 all orders in the data (task 4)"), table([["Store"], ["Late orders", 1]],
         d.lateOrdersByStore.slice().sort((a, b) => b.value - a.value).map(s => [s.label, num(s.value)]))),
       el("div", "card", el("h3", null, "Revenue by product"), table([["Product"], ["Revenue", 1]],
         d.revenueByProduct.slice().sort((a, b) => b.value - a.value).map(p => [p.label, usd(p.value)]))));
@@ -664,10 +706,19 @@
       b.disabled = S.dec.state === "resetting";
       sw.append(b);
     }
+    // under the switch: what the top decision recommends now and under the other value of the rule (from the analysis,
+    // which holds both; no call)
+    const top = (S.dec.decisions || []).find(x => x.group === "top");
+    const by = top && top.analysis && top.analysis.data && top.analysis.data.recommendedBy;
+    const other = S.dec.priority === "cheapest" ? "customer first" : "cheapest";
+    const optionName = n => { const o = (top.options || []).find(p => String(p.option) === String(n)); return o ? o.name : "option " + n; };
+    const topNow = by && by[S.dec.priority] && by[other] ? el("div", "topNow", "Top decision now recommends: " + optionName(by[S.dec.priority])
+      + " (under \"" + other + "\": " + optionName(by[other]) + ")") : null;
     const rows = [
-      ["Priority of the recommended option", sw,
-        "customer first: the option that protects the most baskets, orders and stores; cheapest: the one with the fewest dollars. "
-          + "The recommended option changes at once: every SCO issue analysis holds the choice under both."],
+      ["Priority of the recommended option", el("div", null, sw, topNow),
+        "customer first: the option that protects the most baskets, orders and stores; cheapest: the fewest dollars among the options "
+          + "that place an order (waiting is the same order placed later, so it is never the cheaper one); for lots, late orders and damp "
+          + "air, the fewest net dollars. The recommended option changes at once: every SCO issue analysis holds the choice under both."],
       ["Allowance for a supplier's delay", r.delay,
         "cautious: the 80th percentile of the supplier's delays on its delivered shipments; normal: their median. Now"
         + (allow.length === 1 ? " " + days(allow[0]) + " for every supplier" : ": " + Object.entries(sup).map(([k, s]) => k + " " + days(s.allowanceDays)).join(", ")) + "."],

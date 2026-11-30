@@ -511,7 +511,7 @@ if q1 > 0:
 q2 = int(f["orderQtyToUpper"] or 0)
 if q2 > 0:
     e = effect(q2)
-    options.append({"number": "2", "name": "Order up to the upper threshold: {} units".format(num(q2))[:64], "effect": e,
+    options.append({"number": "2", "name": "Order only up to the SCO upper threshold: {} units".format(num(q2))[:64], "effect": e,
                     "description": ("Order {} {} today from {}, ${:,.2f}, arriving {}: stock and shipments reach the upper threshold of {}. "
                                     "In {}: closes {} baskets, {} stay short; {} before {} cannot be saved; {} after the week, next order by {}.{}").format(
                         num(q2), comp, supplier, e["usd"], fmt(arrival), num(round(f["upperThreshold"])), week, num(e["closes"]), num(e["remains"]),
@@ -560,8 +560,8 @@ for v in kpi.get("values", []):
 by_product = sorted(f["planShortByProduct"].items(), key=lambda kv: -kv[1])
 allow = base["suppliers"].get(f["supplier"], {}).get("allowanceDays", 0)
 why = ("KPI MorningDecisions: {} plan baskets to {} short of {} {}, the first on {}. Usable on hand {} (lower threshold {}), in transit {}, "
-       "open purchases {}. Chain: plan {} {} -> {} -> {} ({}, the supplier with the most deliveries of this item), lead {} days + {} days "
-       "cautious delay (80th percentile of its deliveries; {:.0f}% on time, task 1 KPI).").format(
+       "open purchases {} (counted on requested delivery dates + cautious delay). Chain: plan {} {} -> {} -> {} ({}, the supplier with "
+       "the most deliveries of this item), lead {} days + {} days cautious delay (80th percentile of its deliveries; {:.0f}% on time, task 1 KPI).").format(
     num(total), day(iso(base["plan"]["to"])), comp, f["name"], fmt(iso(f["firstShortDay"])), num(f["usableOnHand"]),
     num(round(f["lowerThreshold"] or 0)), num(f["inTransit"]), num(f["openPurchases"]), by_product[0][0] if by_product else "",
     names.get(by_product[0][0], "") if by_product else "", comp, supplier, f["supplier"], lead - allow, allow, on_time.get(supplier, 0))
@@ -768,7 +768,7 @@ for n, k in enumerate(kinds, 1):
         text = "Write off the {} today: ${:,.2f} at the purchase price; nothing more ships.".format(lot_text, row["usd"])
     else:
         e = offer()
-        name = "Offer them to stores that take {} days".format(offer_days)
+        name = "Offer them to stores that accept {} days of shelf life".format(offer_days)
         # the lots of the row that ship take the place of other lots only when they are at least one unit more than what leaves
         displaced = ", the rest of them take the place of other lots" if e["rowShips"]["units"] - e["ships"]["units"] >= 1 else ""
         text = ("Offer the {} to stores that take {} days of shelf life instead of 21. In all {} more units leave the warehouse (${:,.2f}); "
