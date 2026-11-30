@@ -20,10 +20,11 @@ Parameter KPI = "WarehouseDampHours";
 /// The hour of the screen's day a saved forecast is replayed at (07:00 at the warehouse).
 Parameter REPLAYHOUR = 7;
 
-/// The saved forecasts: a sample storm and the same days dry (tools/dry_weather.py).
-Parameter SAMPLEFILE = "/opt/holidayrush/data/weather/open-meteo-sample.json";
+/// The saved forecasts: a sample storm and the same days dry (tools/dry_weather.py), in the folder of the app's files
+/// (^HolidayRush("root"), set by HolidayRush.Setup: /opt/holidayrush in the Docker image).
+Parameter SAMPLEFILE As COSEXPRESSION = "$get(^HolidayRush(""root""), ""/opt/holidayrush"")_""/data/weather/open-meteo-sample.json""";
 
-Parameter DRYFILE = "/opt/holidayrush/data/weather/open-meteo-dry.json";
+Parameter DRYFILE As COSEXPRESSION = "$get(^HolidayRush(""root""), ""/opt/holidayrush"")_""/data/weather/open-meteo-dry.json""";
 
 ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0) As %String
 {

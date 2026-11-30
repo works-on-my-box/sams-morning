@@ -17,6 +17,29 @@ git clone <this repository> holidayrush && cd holidayrush
 
 Stop: `docker compose stop` (data kept). Remove: `docker compose down`.
 
+### Or with IPM, into a running SCO
+
+`module.xml` is the IPM package `sams-morning`. It installs the same app into the `SC` namespace of a running SCO Community Edition container (`supplychainorchestrator-community:2026.1-1.7.3`). The SCO image has no IPM client, and in this image the IPM client installs from `%SYS` only (from `SC` its installer stops with `ERROR #5770`). Copy the clone into the SCO container and open a terminal in `%SYS`:
+
+```bash
+docker cp holidayrush <sco container>:/home/irisowner/holidayrush
+docker exec -it <sco container> iris session IRIS -U %SYS
+```
+
+Then paste one line. It installs the IPM client (the command from the IPM README), makes it available in `SC` and loads the package there:
+
+```
+s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c") zpm "enable -map -globally" zn "SC" zpm "load /home/irisowner/holidayrush"
+```
+
+It takes about 2 minutes. Every phase of `sams-morning` ends with `SUCCESS`, and `zpm "list"` shows `sams-morning 1.0.0`. The package adds the three custom objects to the SCO data model, compiles the app classes, loads the IRIS BI dashboards, copies the page, the data and the saved forecasts to `holidayrush/` in the IRIS manager directory (`/usr/irissys/mgr/holidayrush/`) and runs the same setup as the Docker build on that copy (`HolidayRush.Setup`). Sam's page and the API answer through the web server of that instance, for example http://localhost:52773/holidayrush/ behind the InterSystems Web Gateway, as in `docker-compose.yml`.
+
+From the IPM registry, once the package is published there, the same line ends with `zpm "enable -community" zn "SC" zpm "install sams-morning"` instead (`enable -community` also sets the community registry):
+
+```
+s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c") zpm "enable -community" zn "SC" zpm "install sams-morning"
+```
+
 ## Five steps on Sam's page
 
 1. Open http://localhost:52773/holidayrush/ — three tiers: this week's store orders (all 205 ship from the shelf), the plan to 31 Jan (2,688 of 8,720 plan baskets cannot be built, Dark Chocolate Santas run out on Wed 23 Dec) and stock that will not ship; each number has Friday's value next to it.
@@ -98,6 +121,7 @@ curl -s -u sam:holidayrush -o monday-sheet.pdf "http://localhost:52773/api/holid
 | Bonus | Points | Where to see it |
 |---|---|---|
 | Docker Container Usage | 2 | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh` |
+| InterSystems Package Manager (IPM) | 2 | `module.xml`: the package `sams-morning` installs the app into a running SCO with one line, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco) |
 | Business Intelligence Visualization | 3 | IRIS BI dashboards "Holiday Rush / Warehouse" (task 4) and "Holiday Rush / Monday sheet" on the cube of the baskets at risk and the SCO `IssueCube`, see [Monday sheet](#monday-sheet-sams-first-screen-in-iris-bi-and-on-paper) |
 | Implementation of a Community Opportunity idea | 4 | [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282): any IRIS BI dashboard as a PDF in one call, see [PDF of any IRIS BI dashboard](#pdf-of-any-iris-bi-dashboard) |
 

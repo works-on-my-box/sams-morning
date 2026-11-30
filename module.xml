@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Export generator="Cache" version="25">
+  <Document name="sams-morning.ZPM">
+    <Module>
+      <Name>sams-morning</Name>
+      <Version>1.0.0</Version>
+      <Description>Sam's Morning: the Monday morning page of a warehouse manager on InterSystems Supply Chain Orchestrator (SCO) - Business KPIs on SCO cubes, a REST API, IRIS BI dashboards, a humidity feed in the SCO production and the decisions of the week as SCO issues, with the CrunchCo data. Install into the SC namespace of SCO 2026.1.</Description>
+      <Keywords>supply chain,SCO,IRIS BI,KPI,REST,dashboard</Keywords>
+      <Packaging>module</Packaging>
+      <SourcesRoot>src</SourcesRoot>
+      <!-- the setup adds hosts to the running SCO production, which commits any open transaction: the package is
+           installed without one, as the Docker image is built -->
+      <Defaults>
+        <Parameter Name="NoTransaction">1</Parameter>
+      </Defaults>
+
+      <!-- the app classes, compiled into the namespace the package is installed in (SC) -->
+      <Resource Name="HolidayRush.PKG"/>
+
+      <!-- the files the app reads after setup (the page, the saved forecasts) and during it (the data, the KPIs):
+           the same folder as /opt/holidayrush in the Docker image, here in the manager directory -->
+      <FileCopy Name="src/" Target="${mgrdir}holidayrush/src/"/>
+      <FileCopy Name="dataset/" Target="${mgrdir}holidayrush/dataset/"/>
+      <FileCopy Name="dataset-monday/" Target="${mgrdir}holidayrush/dataset-monday/"/>
+      <FileCopy Name="data/" Target="${mgrdir}holidayrush/data/"/>
+
+      <!-- before the app classes compile: the custom objects of the SCO data model (the humidity cubes are built on them) -->
+      <Invoke Class="%SYSTEM.OBJ" Method="Compile" Phase="Compile" When="Before"><Arg>HolidayRush.Setup</Arg><Arg>ck</Arg></Invoke>
+      <Invoke Class="HolidayRush.Setup" Method="CreateModel" Phase="Compile" When="Before"><Arg>${root}src/model</Arg></Invoke>
+
+      <!-- after them: the IRIS BI dashboards and pivot tables -->
+      <Invoke Class="%SYSTEM.OBJ" Method="Load" Phase="Compile" When="After"><Arg>${root}src/bi/HolidayRushWarehouse.xml</Arg><Arg>ck</Arg></Invoke>
+      <Invoke Class="%SYSTEM.OBJ" Method="Load" Phase="Compile" When="After"><Arg>${root}src/bi/HolidayRushMondaySheet.xml</Arg><Arg>ck</Arg></Invoke>
+
+      <!-- then the setup of the Docker image: the data of Monday 14 Dec, the cubes, the KPIs, Sam's user, the web
+           applications, the humidity feed and the analysis of Sam's decisions in the SCO production, the decisions of the
+           day as SCO issues and the Monday sheet -->
+      <Invoke Class="HolidayRush.Setup" Method="Run" Phase="Configure" When="After"><Arg>${mgrdir}holidayrush</Arg></Invoke>
+    </Module>
+  </Document>
+</Export>
