@@ -2,8 +2,8 @@
 /// loads the CrunchCo data (Monday 14 Dec by default, the contest snapshot of Friday 11 Dec with the environment
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
 /// KPI definitions, creates Sam's user and the web applications of his page, the API and IRIS BI, adds the humidity
-/// feed and the analysis of Sam's decisions to the SCO production and opens today's decisions as SCO issues.
-/// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
+/// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the
+/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
@@ -38,7 +38,31 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..AddDecisionProcess()
     do ..WarmUp()
     do ..OpenDecisions()
+    do ..MondaySheet()
     quit $$$OK
+}
+
+/// The Monday sheet (IRIS BI dashboard "Holiday Rush / Monday sheet"): the rows of the cube of the baskets at risk from
+/// the count and the decisions, its two cubes built, and the service HolidayRush.BI.SheetSync in the SCO production,
+/// which keeps them in step with Sam's decisions every <var>callInterval</var> seconds.
+ClassMethod MondaySheet(callInterval As %Integer = 2)
+{
+    write "Monday sheet: ", ##class(HolidayRush.BI.MondaySheet).Sync(1), !
+    set name = "HolidayRush.BI.SheetSync"
+    set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
+    for i = prod.Items.Count():-1:1 {
+        if prod.Items.GetAt(i).Name = name do prod.Items.RemoveAt(i)
+    }
+    set item = ##class(Ens.Config.Item).%New()
+    set item.Name = name, item.ClassName = name, item.Enabled = 1, item.PoolSize = 1
+    set setting = ##class(Ens.Config.Setting).%New()
+    set setting.Name = "CallInterval", setting.Value = callInterval, setting.Target = "Adapter"
+    do item.Settings.Insert(setting)
+    do prod.Items.Insert(item)
+    set sc = prod.%Save()
+    if $$$ISOK(sc) set sc = prod.SaveToClass()
+    if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
+    write "Production host ", name, " every ", callInterval, " s: ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Runs the usable stock count once, so that its SQL queries are prepared in the image and the first

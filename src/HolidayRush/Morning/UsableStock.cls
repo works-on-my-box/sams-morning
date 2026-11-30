@@ -23,7 +23,8 @@
 /// the arrival of those shipments in transit by that many days (10000: they do not come).
 /// detail 2: detail 1 and, exactly, what is left of each stock lot with its component, ship-by day and status
 /// ("lotsExact"), the purchase price of each component ("price"), each store order past due ("pastDueOrders") and the
-/// baskets of each store order ("orderBaskets").
+/// baskets of each store order ("orderBaskets"), the plan of each product unrounded with the components that limit it
+/// ("planExact").
 Class HolidayRush.Morning.UsableStock
 {
 
@@ -421,6 +422,9 @@ if int(detail or 0) == 2:
     out["price"] = price
     out["pastDueOrders"] = {u: {"baskets": orders[u]["baskets"], "usd": orders[u]["usd"], "store": orders[u]["store"], "status": orders[u]["status"]} for u in past}
     out["orderBaskets"] = {u: x["baskets"] for u, x in orders.items()}
+    # the plan of each product unrounded, with the components that limit it (for the cube of the baskets at risk)
+    out["planExact"] = {p: {"baskets": plan_total[p], "short": plan_short[p], "firstShortDay": iso(plan_first.get(p)),
+                            "components": sorted(c for c in limit_by if limit_by[c][p] > 0)} for p in sorted(plan_total)}
 if daily_comp:
     out["planDays"] = plan_days
 out["elapsedMs"] = round((time.perf_counter() - started) * 1000)
