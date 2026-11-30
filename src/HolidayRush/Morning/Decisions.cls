@@ -171,11 +171,18 @@ ClassMethod List() As %DynamicObject
 ClassMethod Decide(issueUid As %String, option As %String) As %DynamicArray
 {
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Deciding needs the resource HolidayRush_Decide"}]
+    if '..IsIssueUid(issueUid) quit [400, {"reason": "badRequest", "error": "issue is the uid of a decision issue: letters, digits and dashes, up to 64 characters"}]
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
     set sco = ..Sco("SC.Core.API.Data.IssueApiImpl", "GetIssueById", issueUid)
     if (sco.status = "closed") || (..AnalysisStatus(sco) '= "workflow") quit [409, {"error": ("Issue "_issueUid_" does not wait for a decision"), "issueStatus": (sco.status), "analysisStatus": (..AnalysisStatus(sco))}]
+    // SCO gets only the number of an option of the issue's latest analysis
+    set options = [], iter = $select($isobject(sco.latestAnalysis.scenarios): sco.latestAnalysis.scenarios, 1: []).%GetIterator()
+    while iter.%GetNext(, .s) { do options.%Push(s.optionNumber_"") }
+    set found = 0, iter = options.%GetIterator()
+    while iter.%GetNext(, .n) { if n = option set found = 1 }
+    if 'found quit [400, {"reason": "notAnOption", "error": "option is the number of an option of the issue's analysis", "options": (options)}]
     set start = $zh
     set result = ..Sco("SC.Core.API.KPI.IssueApiImpl", "CompleteWorkflow", issueUid, {"comment": ("Decided on Sam's morning page by "_$username), "selectedOption": (option)})
     if '$isobject(result) || (result.Status = "Error") quit [400, {"error": "SCO did not take the choice", "sco": (result)}]
@@ -211,9 +218,16 @@ ClassMethod StartOver() As %DynamicArray
     quit [200, {"deleted": ($listlength(uids)), "refresh": (..Refresh())}]
 }
 
+/// An issue uid as a visitor may send it: Latin letters, digits and dashes, 1 to 64 characters (SCO writes GUIDs).
+ClassMethod IsIssueUid(uid As %String) As %Boolean
+{
+    quit '$isobject(uid) && (uid '= "") && ($length(uid) <= 64) && ($translate(uid, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") = "")
+}
+
 /// The answer of the SCO data API for one issue of the KPI (the same as GET /api/SC/scdata/v1/issues/{uid}).
 ClassMethod Issue(issueUid As %String) As %DynamicArray
 {
+    if '..IsIssueUid(issueUid) quit [400, {"reason": "badRequest", "error": "the uid of a decision issue: letters, digits and dashes, up to 64 characters"}]
     set id = "", kpi = ..#KPI
     &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
     if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]

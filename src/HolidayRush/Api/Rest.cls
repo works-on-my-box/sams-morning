@@ -205,8 +205,9 @@ ClassMethod MorningDecisions() As %Status
 }
 
 /// POST /morning/decide, body {"issue": "<issue uid>", "option": "<option number>"} — Sam's choice for one decision:
-/// SCO workflow takes it, the analysis process closes the issue. 403 without HolidayRush_Decide, 404 not a decision
-/// issue, 409 the issue does not wait for a decision.
+/// SCO workflow takes it, the analysis process closes the issue. 400 an issue that is not an issue uid or an option that
+/// is not an option of the issue's analysis (checked before SCO sees it), 403 without HolidayRush_Decide, 404 not a
+/// decision issue, 409 the issue does not wait for a decision.
 ClassMethod MorningDecide() As %Status
 {
     set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
@@ -215,7 +216,7 @@ ClassMethod MorningDecide() As %Status
     } catch {
         set body = ""
     }
-    if '$isobject(body) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
+    if '$isobject(body) || $isobject(body.issue) || $isobject(body.option) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
     set answer = ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option)
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }

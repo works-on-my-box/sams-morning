@@ -18,6 +18,7 @@ import math
 import os
 import sys
 import time
+import urllib.parse
 from datetime import date, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -218,6 +219,21 @@ def run(t):
                 (t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")[0], t.call("/api/holidayrush/morning/refresh", auth=sam, method="POST")[0]))
         t.check(NAME + "Decide without a login: 401", 401,
                 t.call("/api/holidayrush/morning/decide", auth=False, method="POST", body={"issue": uid, "option": "1"})[0])
+
+        # a choice that is not an option of the analysis is refused before SCO sees it; the issue still waits for Sam
+        bad = {"Cancelled": "Cancelled", "9": "9", "empty": "", "300 characters": "1" * 300, "not a string": {"n": 1}}
+        answers = {n: t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": v}) for n, v in bad.items()}
+        t.check_map(NAME + key + ": Decide with a choice that is not an option of the analysis: 400 from the app, not from SCO",
+                    {n: (400, "badRequest" if n in ("empty", "not a string") else "notAnOption", False) for n in bad},
+                    {n: (s, b.get("reason") if isinstance(b, dict) else None, isinstance(b, dict) and "sco" in b) for n, (s, b) in answers.items()})
+        sco = sco_issue(t, uid)
+        t.check(NAME + key + ": after the refused choices the issue still waits for Sam", (True, "workflow", None),
+                (sco.get("status") in ("open", "workflow"), (sco.get("latestAnalysis") or {}).get("status"), (sco.get("latestAnalysis") or {}).get("actionTaken")))
+        bad = {"65 characters": "A" * 65, "markup": "<b>x", "quote": "1' OR '1'='1", "unknown": "00000000-0000-0000-0000-000000000000"}
+        t.check_map(NAME + "Decide and the issue route with an issue that is not a decision issue: 400, unknown 404",
+                    {n: (404, 404) if n == "unknown" else (400, 400) for n in bad},
+                    {n: (t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": v, "option": "1"})[0],
+                         t.call("/api/holidayrush/morning/issue/" + urllib.parse.quote(v, safe=""), auth=sam)[0]) for n, v in bad.items()})
 
         # Decide: the last button is Sam's
         before = decisions(t, sam)["strip"]
