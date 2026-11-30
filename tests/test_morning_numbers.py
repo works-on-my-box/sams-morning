@@ -32,7 +32,7 @@ RULE_SETS = [
     ("partial=0", {"partial": 0}),
     ("netting=add", {"netting": "add"}),
 ]
-GROUPS = ["week", "waiting", "waitingShipments", "waitingPurchases", "short",
+GROUPS = ["week", "fromStock", "waiting", "waitingShipments", "waitingPurchases", "short",
           "beforeWeek", "beforeWeekWaiting", "pastDue", "pastDueShort"]
 STOCK_GROUPS = ["wontMakeIt", "expired", "pastBoundary"]
 SHORT_EPS = 1e-6
@@ -296,8 +296,10 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
 
     def group(items):
         partly = [o for o in items if o["partly"]]
+        started = [o for o in items if not o["partly"]]
         return {"orders": len(items), "baskets": round(sum(o["baskets"] for o in items)),
                 "stores": len({o["customer"] for o in items}), "usd": round(sum(o["value"] for o in items), 2),
+                "notStarted": {"orders": len(started), "baskets": round(sum(o["baskets"] for o in started))},
                 "partlyShipped": {"orders": len(partly), "baskets": round(sum(o["baskets"] for o in partly))}}
 
     week = [o for o in orders if monday <= o["csd"] <= sunday]
@@ -306,6 +308,7 @@ def compute(rows, as_of="2026-12-11", min_days=21, delay="cautious", partial=1, 
     not_stock = lambda items: [o for o in items if o["status"] != "fromStock"]
     open_orders = {
         "week": group(week),
+        "fromStock": group([o for o in week if o["status"] == "fromStock"]),
         "waiting": group(not_stock(week)),
         "waitingShipments": group([o for o in week if o["shipments"]]),
         "waitingPurchases": group([o for o in week if o["purchases"]]),

@@ -1,5 +1,6 @@
 /// Holiday Rush REST API (web application /api/holidayrush, namespace SC, password login).
-/// GET /dashboard — the numbers of Sam's page (/holidayrush/) as JSON.
+/// GET /dashboard — the numbers of Sam's page (/holidayrush/) as JSON, with the data loaded, the three tiers of the
+/// contest snapshot of Friday 11 Dec and what changed since (on Monday) and the safety margin of this week's orders.
 /// GET /morning/numbers[?asOf=2026-12-11][&amp;delay=cautious|normal][&amp;partial=1|0][&amp;netting=consume|add][&amp;detail=1] — the
 /// usable stock count by date (HolidayRush.Morning.UsableStock): the three tiers of Sam's morning screen and the findings.
 /// GET /morning/decisions — Sam's decisions from their SCO issues (HolidayRush.Morning.Decisions): options with effects,
@@ -183,6 +184,8 @@ ClassMethod Dashboard() As %Status
     }
     set out.humidityIssues = issues
     set out.irisBiDashboard = "/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Warehouse.dashboard"
+    // next to today's numbers: the data loaded, Friday's snapshot and the weekend (Monday only), the safety margin
+    do ##class(HolidayRush.Morning.Baseline).Add(out)
     quit ..Reply(200, out)
 }
 

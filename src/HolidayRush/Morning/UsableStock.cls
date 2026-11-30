@@ -6,7 +6,8 @@
 /// date, whole or not at all, before the plan; then the demand plan day by day (DemandPlan.DailyDemand, net of
 /// the open orders of the same plan period), both through the bill of materials. First used first: stock lots by
 /// expiration, then shipments by arrival, then purchase orders.
-/// Out: "openOrders" (this week's store orders that wait for shipments in transit, past-due orders), "plan" (plan
+/// Out: "openOrders" (this week's store orders: from stock, waiting for shipments in transit, short; past-due orders;
+/// each group with the orders not started and the partly shipped ones apart), "plan" (plan
 /// baskets that cannot be assembled on their day), "stock" (lots that will not ship before their ship-by day,
 /// expired lots), "findings" (decisions of types 1-4: order now, shipments that hold orders, lots that will not
 /// ship, past-due orders). Usage: write ##class(HolidayRush.Morning.UsableStock).Count()
@@ -295,8 +296,10 @@ sunday = monday + D.timedelta(days=6)
 
 def group(us):
     partly = [u for u in us if orders[u]["partly"]]
+    started = [u for u in us if not orders[u]["partly"]]
     return {"orders": len(us), "baskets": round(sum(orders[u]["baskets"] for u in us)), "stores": len({orders[u]["store"] for u in us}),
             "usd": round(sum(orders[u]["usd"] for u in us), 2),
+            "notStarted": {"orders": len(started), "baskets": round(sum(orders[u]["baskets"] for u in started))},
             "partlyShipped": {"orders": len(partly), "baskets": round(sum(orders[u]["baskets"] for u in partly))}}
 
 
@@ -308,6 +311,7 @@ out = {"asOf": as_of.isoformat(),
        "week": {"from": monday.isoformat(), "to": sunday.isoformat()}}
 out["openOrders"] = {
     "week": group(week),
+    "fromStock": group([u for u in week if orders[u]["status"] == "fromStock"]),
     "waiting": group([u for u in week if orders[u]["status"] != "fromStock"]),
     "waitingShipments": group([u for u in week if any(x["kind"] == "shipment" for x, _ in orders[u]["takes"])]),
     "waitingPurchases": group([u for u in week if any(x["kind"] == "po" for x, _ in orders[u]["takes"])]),

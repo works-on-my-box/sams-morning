@@ -142,7 +142,7 @@ def run(t):
 
     # --- Sam's page: open without a login, the API under Sam's login
     status, html = t.call("/holidayrush/", auth=False)
-    t.check("task 4: Sam's page /holidayrush/ opens without a login", (200, "CrunchCo warehouse - Monday morning"), (status, title(html)))
+    t.check("task 4: Sam's page /holidayrush/ opens without a login", (200, "Sam's Morning - CrunchCo warehouse"), (status, title(html)))
     sam = sam_login(t)
     t.check("task 4: page API without a login: 401", 401, t.call("/api/holidayrush/dashboard", auth=False)[0])
     status, page = t.call("/api/holidayrush/dashboard", auth=sam)
