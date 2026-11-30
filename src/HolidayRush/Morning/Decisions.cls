@@ -7,7 +7,8 @@
 /// resolution user (SCO workflow does not record who completed the task). Every SCO call goes through the named calls
 /// of HolidayRush.Morning.ScoCalls.
 /// Decision types: 1, order now (a component the plan runs out of); 3, lots that will not ship (four rows: ship-by day
-/// this week, later, already past it, expired); 4, store orders past their ship date (one row).
+/// this week, later, already past it, expired); 4, store orders past their ship date (one row); 5, damp air (one row for
+/// the first very damp day of the forecast in the week from asOf); type 2, shipments that hold orders, only with a stake.
 Class HolidayRush.Morning.Decisions
 {
 
@@ -21,6 +22,12 @@ Parameter WORKFLOWROLE = "HolidayRush.Decisions";
 
 /// Days of the week an order placed today protects, from its arrival.
 Parameter WINDOWDAYS = 7;
+
+/// CrunchCo rule of damp air: the goods that go stale or sticky in damp air (the contest: "soft goods like cookies",
+/// "before the candy canes get sticky") - the product category Cookies and the items named here.
+Parameter DAMPCATEGORY = "Cookies";
+
+Parameter DAMPITEMS = "PART001";
 
 /// CrunchCo rule "priority": customer first (default) or cheapest; it picks the recommended option of each decision
 /// from the choices its analysis holds for both values (recommendedBy), so a change needs no new analysis.
@@ -46,7 +53,10 @@ ClassMethod SetPriority(value As %String) As %DynamicArray
 /// Returns {decisions, kpiIssues, analyses}.
 ClassMethod Refresh() As %DynamicObject
 {
-    set records = {}.%FromJSON(..Records())
+    // type 2 by the rule of the stake, for the first tier and the list: it depends on the data only, counted once a day
+    set asOf = ##class(HolidayRush.AsOf).Date(), stakes = '$data(^HolidayRush("shipmentStakes", asOf))
+    set all = {}.%FromJSON(..Records(stakes)), records = all.records
+    if stakes set ^HolidayRush("shipmentStakes", asOf) = all.shipmentStakes.%ToJSON()
     // the records are written by this code only (embedded SQL): Sam himself has no SQL writes
     set keys = "", error = ""
     set iter = records.%GetIterator()
@@ -84,6 +94,12 @@ ClassMethod Refresh() As %DynamicObject
 /// Returns {kpiIssues, analyses}.
 ClassMethod OpenIssues() As %DynamicObject
 {
+    // a decision found again after it was gone (the damp day of a forecast that came back): the issue SCO closed as no
+    // longer valid is deleted first, so that the KPI issue step opens it again
+    set kpi = ..#KPI
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.uid FROM SC_Data.Issue i JOIN SC_Data.MorningDecision d ON d.uid = i.impactedObjectId"
+        _" WHERE i.triggerType = 'KPI' AND i.triggerObjectId = ? AND i.status = 'closed' AND i.resolutionType = 'noLongerValid' AND d.state = 'decide'", kpi)
+    while rs.%Next() { do ##class(HolidayRush.Morning.ScoCalls).Delete(rs.uid) }
     set update = ##class(HolidayRush.Morning.ScoCalls).KpiStep()
     set out = {"kpiIssues": (update), "analyses": []}
     // the issue analysis: SCO's own task (every minute) runs the KPI's analysis service for the issues it opens itself;
@@ -142,6 +158,7 @@ ClassMethod List() As %DynamicObject
     // group, baskets, then dollars
     set a0 = $zdateh(##class(HolidayRush.AsOf).Date(), 3), weekday = ($zdate(a0, 10) + 6) # 7
     set sunday = a0 + ((7 - weekday) # 7) + 6, day = $zdate(sunday, 2)
+    set out.shipmentStakes = {}.%FromJSON($get(^HolidayRush("shipmentStakes", ##class(HolidayRush.AsOf).Date()), "{}"))
     set out.sortRule = "Sorted: due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first, then baskets, then dollars"
     set kpi = ..#KPI
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.ID, i.uid,"
@@ -376,6 +393,8 @@ me = iris.cls("HolidayRush.Morning.Decisions")
 count = iris.cls("HolidayRush.Morning.UsableStock")
 window = int(me._GetParameter("WINDOWDAYS"))
 kind, _, comp = key.partition("-")
+if kind == "5":
+    return me.DampOptions(key)
 if kind == "3":
     return me.LotOptions(key)
 if kind == "4":
@@ -546,8 +565,9 @@ data = {"key": key, "baskets": total, "basis": "plan", "cantSave": cant, "window
         "inWindow": in_week, "afterWindow": after_week, "recommendedBy": by, "recommendedFlagFor": "customer first", "delay": "cautious"}
 title = "Order now: {} {}, {} plan baskets short, decide by {}".format(comp, f["name"], num(total), fmt(iso(f["deadline"])))
 # the fields of the SCO analysis hold 512 characters (option name 64, issue description 128): a longer text is an error
-long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("supportingData", json.dumps(data, separators=(",", ":")))]
         + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
+long += ["recommendation"] if len(recommendation) > 128 else []
 long += ["option name " + o["number"] for o in options if len(o["name"]) > 64]
 long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
 if long:
@@ -556,9 +576,10 @@ return json.dumps({"key": key, "issueDescription": title[:128], "severity": 3 if
                    "rootCause": why, "impact": impact, "recommendation": recommendation, "supportingData": data, "options": options})
 }
 
-/// The decision records of the count (JSON list for Refresh): type 1 with baskets at stake (a component below its
-/// threshold that the plan still covers is only watched); type 3 in four rows (LotRows); type 4 in one row.
-ClassMethod Records() As %String [ Language = python ]
+/// The decision records of the count for Refresh: type 1 with baskets at stake (a component below its threshold that the
+/// plan still covers is only watched); type 3 in four rows (LotRows); type 4 in one row; and the stakes of type 2
+/// (ShipmentStakes, when <var>stakes</var> is 1). Returns {records, shipmentStakes}.
+ClassMethod Records(stakes As %Boolean = 1) As %String [ Language = python ]
 {
 import json, iris
 
@@ -577,6 +598,60 @@ rows = json.loads(me.LotRows(json.dumps({"asOf": c["asOf"], "lotsExact": c["lots
 for key, r in rows.items():
     out.append({"uid": key, "type": 3, "objectType": "ProductInventory", "objectId": key[2:], "label": r["name"], "baskets": 0,
                 "basis": "stock", "deadline": r["deadline"], "usd": r["usd"]})
+# type 5: the first very damp day of the forecast in the week from asOf, with goods sensitive to damp air on the shelf
+damp = json.loads(me.DampDay(c["asOf"]))
+if damp.get("day") and damp["exposed"]["lots"] > 0:
+    out.append({"uid": "5-" + damp["day"], "type": 5, "objectType": "HumidityDay", "objectId": damp["humidityDay"],
+                "label": "Damp air on {}: {} h at {}%+".format(damp["dayText"], damp["veryDampHours"], damp["threshold"]), "baskets": 0,
+                "basis": "stock", "deadline": damp["deadline"], "usd": damp["exposed"]["usd"]})
+# type 2 only with a stake: the shipments in transit of each supplier and what they hold (ShipmentStakes)
+held = json.loads(me.ShipmentStakes(json.dumps({"asOf": c["asOf"], "orders": c["orders"], "orderBaskets": c["orderBaskets"],
+                                                "plan": c["plan"], "suppliers": c["suppliers"]}))) if int(stakes) else {}
+return json.dumps({"records": out, "shipmentStakes": held})
+}
+
+/// Type 2, shipments that hold orders, by the rule of the stake: for each supplier with shipments in transit, (a) what
+/// its cautious delay costs - store orders and plan baskets that assemble with its shipments on their ETA and not with
+/// the delay; (b) when some of its shipments are later than any delivery of the data, what does not assemble without
+/// them. A supplier is a decision only when (a) or (b) loses an order or a plan basket; otherwise the dependency is a
+/// line of the first tier. Returns {supplier: {inTransit, stakeOfCautiousDelay {orders, baskets, planBaskets},
+/// laterThanAnyDelivery, stakeWithoutThose, stake}}.
+ClassMethod ShipmentStakes(count As %String) As %String [ Language = python ]
+{
+import datetime as D, json, iris
+
+c = json.loads(count)
+cnt = iris.cls("HolidayRush.Morning.UsableStock")
+as_of = D.date.fromisoformat(c["asOf"])
+day = lambda v: D.date.fromisoformat(str(v)[:10])
+transit, beyond = {}, 0
+for r in iris.sql.exec("SELECT uid, supplierId, status, estimatedTimeOfArrival, actualTimeOfArrival FROM SC_Data.SupplyShipment"):
+    uid, sup, status, eta, actual = r
+    if actual:
+        beyond = max(beyond, (day(actual) - day(eta)).days)
+    if str(status).upper() == "SHIPPED":
+        transit.setdefault(sup, []).append((uid, day(eta)))
+
+
+def stake(worse, better):
+    """Store orders short in worse and not in better, their baskets, and the plan baskets worse lacks more."""
+    us = [u for u, o in worse["orders"].items() if o["status"] == "short" and better["orders"].get(u, {}).get("status") != "short"]
+    return {"orders": len(us), "baskets": round(sum(c["orderBaskets"].get(u, 0) for u in us)),
+            "planBaskets": round(worse["plan"]["shortExact"] - better["plan"]["shortExact"], 1)}
+
+
+def what_if(shifts):
+    return json.loads(cnt.Count("", "cautious", 1, "consume", 1, "", "", "", json.dumps(shifts)))
+
+
+out = {}
+for sup in sorted(transit):
+    allow = c["suppliers"].get(sup, {}).get("allowanceDays", 0)
+    a = stake(c, what_if({u: -allow for u, _ in transit[sup]}))
+    late = [u for u, eta in transit[sup] if eta <= as_of - D.timedelta(days=beyond)]
+    b = stake(what_if({u: 10000 for u in late}), c) if late else None
+    hit = any(x and (x["orders"] or x["planBaskets"] > 0) for x in (a, b))
+    out[sup] = {"inTransit": len(transit[sup]), "stakeOfCautiousDelay": a, "laterThanAnyDelivery": len(late), "stakeWithoutThose": b, "stake": hit}
 return json.dumps(out)
 }
 
@@ -694,8 +769,9 @@ data = {"key": key, "baskets": 0, "basis": "stock", "row": {"lots": r["lots"], "
 if notes:
     data["negativeShipsShownAsZero"] = True
 title = "{}: {}, ${:,.2f}".format(r["name"], "{} lots".format(r["lots"]), r["usd"])
-long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("supportingData", json.dumps(data, separators=(",", ":")))]
         + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
+long += ["recommendation"] if len(recommendation) > 128 else []
 long += ["option name " + o["number"] for o in options if len(o["name"]) > 64]
 long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
 if long:
@@ -750,13 +826,126 @@ impact = "{} of the {} orders assemble from the shelf today; {} lack an item.".f
 data = {"key": key, "baskets": f["baskets"], "basis": "orders", "orders": f["orders"], "stores": f["stores"], "usd": f["usd"],
         "recommendedBy": by, "recommendedFlagFor": "customer first"}
 title = "{} store orders past their ship date: {} baskets, {} stores".format(num(f["orders"]), num(f["baskets"]), f["stores"])
-long = [n for n, v in [("rootCause", why), ("impact", impact), ("recommendation", recommendation), ("supportingData", json.dumps(data, separators=(",", ":")))]
+long = [n for n, v in [("rootCause", why), ("impact", impact), ("supportingData", json.dumps(data, separators=(",", ":")))]
         + [("option " + o["number"], o["description"]) for o in options] if len(v) > 512]
 long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
 if long:
     return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
 return json.dumps({"key": key, "issueDescription": title[:128], "severity": 2, "urgency": 3, "rootCause": why, "impact": impact,
                    "recommendation": recommendation, "supportingData": data, "options": options})
+}
+
+/// The damp-air row of the screen: the first day of the humidity feed's forecast from asOf to asOf + 7 with very damp
+/// hours (SC_Data.HumidityDay of the warehouse), the other damp days of that week, the open SCO issue of task 3 for the
+/// day, the source of the forecast, and the goods sensitive to damp air on the shelf on asOf (lots with units left,
+/// not expired; dollars at the average purchase price; those that can ship by the 21-day rule apart). The deadline: the
+/// day of the first damp hour, the day before when that hour is before 07:00, not before asOf. Returns JSON ({} without
+/// a damp day).
+ClassMethod DampDay(asOf As %String) As %String [ Language = python ]
+{
+import collections, datetime as D, json, iris
+
+me = iris.cls("HolidayRush.Morning.Decisions")
+feed = iris.cls("HolidayRush.Humidity.Feed")
+location, threshold = feed._GetParameter("LOCATION"), int(feed._GetParameter("THRESHOLD"))
+a0 = D.date.fromisoformat(asOf)
+days = []
+for r in iris.sql.exec("SELECT uid, %ODBCOUT(forecastDay), veryDampHours, %ODBCOUT(firstDampHour), peakHumidity FROM SC_Data.HumidityDay WHERE locationId = ? AND veryDampHours > 0 ORDER BY forecastDay", location):
+    t = D.date.fromisoformat(str(r[1])[:10])
+    if a0 <= t <= a0 + D.timedelta(days=7):
+        days.append({"uid": r[0], "day": t.isoformat(), "hours": int(r[2]), "first": str(r[3])[:19], "peak": int(r[4])})
+if not days:
+    return json.dumps({})
+d = days[0]
+first = D.datetime.fromisoformat(d["first"])
+deadline = max(a0, first.date() - D.timedelta(days=1) if first.hour < int(feed._GetParameter("REPLAYHOUR")) else first.date())
+sources = sorted({str(r[0]) for r in iris.sql.exec("SELECT DISTINCT %EXACT(source) FROM SC_Data.HumidityReading WHERE locationId = ?", location)})
+issue = [r[0] for r in iris.sql.exec("SELECT uid FROM SC_Data.Issue WHERE triggerType = 'KPI' AND triggerObjectId = 'WarehouseDampHours' AND impactedObjectId = ? AND status <> 'closed'", d["uid"])]
+# the goods sensitive to damp air and what of them is on the shelf
+items = set(str(me._GetParameter("DAMPITEMS")).split(","))
+names = {}
+for r in iris.sql.exec("SELECT uid, name, productCategory FROM SC_Data.Product"):
+    if r[2] == me._GetParameter("DAMPCATEGORY") or r[0] in items:
+        names[r[0]] = r[1]
+value, qty = collections.Counter(), collections.Counter()
+for r in iris.sql.exec("SELECT productId, quantity, value FROM SC_Data.PurchaseOrderLine"):
+    value[r[0]] += float(r[2] or 0)
+    qty[r[0]] += float(r[1] or 0)
+price = {c: value[c] / qty[c] for c in qty if qty[c]}
+start = a0.isoformat() + " 00:00:00"
+edge = (a0 + D.timedelta(days=int(iris.cls("HolidayRush.Morning.UsableStock")._GetParameter("MINDAYS")))).isoformat() + " 00:00:00"
+by = {}
+total = {"lots": 0, "units": 0.0, "usd": 0.0}
+ship = {"lots": 0, "units": 0.0, "usd": 0.0}
+for r in iris.sql.exec("SELECT productId, quantity, expirationDate FROM SC_Data.ProductInventory WHERE siteLocationId = ? AND quantity > 0", location):
+    p, q, exp = r[0], float(r[1]), str(r[2] or "")[:19]
+    if p not in names or (exp and exp < start):
+        continue
+    v = q * price.get(p, 0.0)
+    b = by.setdefault(p, [0, 0.0, 0.0])
+    b[0], b[1], b[2] = b[0] + 1, b[1] + q, b[2] + v
+    total["lots"], total["units"], total["usd"] = total["lots"] + 1, total["units"] + q, total["usd"] + v
+    if not exp or exp >= edge:
+        ship["lots"], ship["units"], ship["usd"] = ship["lots"] + 1, ship["units"] + q, ship["usd"] + v
+fix = lambda x: {"lots": x["lots"], "units": round(x["units"]), "usd": round(x["usd"], 2)}
+return json.dumps({"day": d["day"], "dayText": D.date.fromisoformat(d["day"]).strftime("%a %d %b").replace(" 0", " "), "humidityDay": d["uid"],
+                   "veryDampHours": d["hours"], "firstDampHour": d["first"], "peakHumidity": d["peak"], "threshold": threshold,
+                   "deadline": deadline.isoformat(), "otherDampDays": [x["day"] for x in days[1:]], "humidityIssue": issue[0] if issue else None,
+                   "weatherSource": ",".join(sources), "exposed": fix(total), "canShip": fix(ship),
+                   "byItem": {p: [b[0], round(b[1]), round(b[2], 2)] for p, b in sorted(by.items())}, "names": {p: names[p] for p in sorted(by)}})
+}
+
+/// The options of the damp-air row: cover the goods sensitive to damp air before the first damp hour, or leave them.
+/// The numbers are what lies on the shelf today, not a loss saved: the data has no measure of spoilage by damp air
+/// and the count does not change with it. No dollars to pay in either. Recommended under both rules: cover (more
+/// dollars covered; option 1 on a tie).
+ClassMethod DampOptions(key As %String) As %String [ Language = python ]
+{
+import datetime as D, json, iris
+
+me = iris.cls("HolidayRush.Morning.Decisions")
+as_of = iris.cls("HolidayRush.AsOf").Date()
+d = json.loads(me.DampDay(as_of))
+if not d.get("day") or "5-" + d["day"] != key:
+    return json.dumps({"error": "the forecast has no damp day " + key})
+num = lambda v: "{:,}".format(v)
+fmt = lambda t: D.date.fromisoformat(t).strftime("%a %d %b").replace(" 0", " ")
+x, zero = d["exposed"], {"lots": 0, "units": 0, "usd": 0.0}
+goods = "{} lots, {} units, ${:,.2f}".format(x["lots"], num(x["units"]), x["usd"])
+hour = d["firstDampHour"][11:16]
+e1 = {"kind": "cover", "covered": x, "leftOpen": zero, "dueBy": d["deadline"], "byItem": d["byItem"]}
+e2 = {"kind": "leave", "covered": zero, "leftOpen": x, "dueBy": None}
+options = [{"number": "1", "name": "Cover the goods sensitive to damp air by {}".format(fmt(d["deadline"]))[:64], "effect": e1, "costImpact": 0,
+            "timeImpact": 0, "feasibility": 1,
+            "description": "Cover {} of cookies and candy canes before {} on {}: {} of them can still ship by the 21-day rule.".format(
+                goods, hour, fmt(d["day"]), "{} lots, {} units".format(d["canShip"]["lots"], num(d["canShip"]["units"])))},
+           {"number": "2", "name": "Leave them as they are", "effect": e2, "costImpact": 0, "timeImpact": 0, "feasibility": 1,
+            "description": "Leave the {} as they are through the damp hours of {}.".format(goods, fmt(d["day"]))}]
+by = {"customer first": min(options, key=lambda o: (-o["effect"]["covered"]["usd"], int(o["number"])))["number"],
+      "cheapest": min(options, key=lambda o: (o["costImpact"], -o["effect"]["covered"]["usd"], int(o["number"])))["number"]}
+for o in options:
+    o["recommended"] = 1 if o["number"] == by["customer first"] else 0
+recommendation = "Customer first: option {}. Cheapest: option {}.".format(by["customer first"], by["cheapest"])
+src = {"sample": "sample forecast", "saved": "saved forecast, Open-Meteo", "open-meteo": "live forecast, Open-Meteo"}.get(d["weatherSource"], d["weatherSource"])
+why = ("KPI MorningDecisions: very damp air ({}%+ humidity) on {}: {} h from {}, peak {}% ({}){}. Goods sensitive to damp air (CrunchCo rule: "
+       "category Cookies and Candy Canes) on the shelf: {}. The number is what lies on the shelf, not a loss: the data has no measure of "
+       "spoilage by damp air. Shipping them first is no option: stock already ships by expiration date, the earliest lots first.").format(
+    d["threshold"], fmt(d["day"]), d["veryDampHours"], hour, d["peakHumidity"], src,
+    "; damp too on " + ", ".join(fmt(t) for t in d["otherDampDays"]) if d["otherDampDays"] else "", goods)
+impact = "; ".join("{} {}: {} lots, {} units".format(p, d["names"][p], v[0], num(v[1])) for p, v in d["byItem"].items()) + "."
+data = {"key": key, "exposed": x, "canShip": d["canShip"], "veryDampHours": d["veryDampHours"], "firstDampHour": d["firstDampHour"],
+        "peakHumidity": d["peakHumidity"], "threshold": d["threshold"], "weatherSource": d["weatherSource"], "otherDampDays": d["otherDampDays"],
+        "humidityIssue": d["humidityIssue"], "humidityDay": d["humidityDay"], "recommendedBy": by, "recommendedFlagFor": "customer first"}
+title = "Damp air on {}: goods sensitive to it on the shelf, {}".format(fmt(d["day"]), goods)
+long = [n for n, v, m in [("rootCause", why, 512), ("impact", impact, 512), ("recommendation", recommendation, 128),
+                          ("supportingData", json.dumps(data, separators=(",", ":")), 512)] + [("option " + o["number"], o["description"], 512) for o in options] if len(v) > m]
+long += ["recommendation"] if len(recommendation) > 128 else []
+long += ["option name " + o["number"] for o in options if len(o["name"]) > 64]
+long += ["supportingData of option " + o["number"] for o in options if len(json.dumps(o["effect"], separators=(",", ":"))) > 512]
+if long:
+    return json.dumps({"error": "too long for the SCO analysis: " + ", ".join(long)})
+return json.dumps({"key": key, "issueDescription": title[:128], "severity": 2, "urgency": 3 if d["deadline"] <= as_of else 1, "rootCause": why,
+                   "impact": impact, "recommendation": recommendation, "supportingData": data, "options": options})
 }
 
 }

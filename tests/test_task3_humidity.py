@@ -1,45 +1,54 @@
-"""Task 3, Humidity Alerts: the feed in the SCO production loads the saved Open-Meteo answer
-(?replay=sample, moved to today), the KPI WarehouseDampHours counts the forecast hours at 90% or more,
-and the SCO KPI issue step keeps exactly one open issue for each very damp day of the warehouse.
-The expected numbers come from data/weather/open-meteo-sample.json, moved to today the same way.
-The live Open-Meteo run is tried once; without network it is reported as skipped, not as a failure."""
+"""Task 3, Humidity Alerts: the feed in the SCO production loads a saved Open-Meteo answer (?replay=sample), replayed
+on the day of the screen (asOf, 07:00 at the warehouse), the KPI WarehouseDampHours counts the forecast hours at 90% or
+more, and the SCO KPI issue step keeps exactly one open issue for each very damp day of the warehouse. The expected
+numbers come from data/weather/open-meteo-sample.json, moved to asOf the same way. The dry forecast
+(data/weather/open-meteo-dry.json) is the output of tools/dry_weather.py. The live Open-Meteo run is tried once; without
+network it is reported as skipped, not as a failure. The run ends with the forecast of the dataset as the source."""
 import datetime
 import json
 import os
+import sys
 from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLE = os.path.join(ROOT, "data", "weather", "open-meteo-sample.json")
+DRY = os.path.join(ROOT, "data", "weather", "open-meteo-dry.json")
+REPLAY_HOUR = 7
 LOCATION = "LOC-WARE-001"
 KPI = "WarehouseDampHours"
 THRESHOLD = 90
 RUN = "/api/holidayrush/humidity/run"
 
 
-def damp_hours_by_day():
-    """Forecast hours at THRESHOLD% or more per local day, from the sample moved to today (as the feed does)."""
-    with open(SAMPLE) as f:
+def damp_days(as_of, path=SAMPLE):
+    """Very damp forecast days of a saved answer replayed on asOf at 07:00 (as the feed does): for each local day, the
+    hours at THRESHOLD% or more, the first of them and the peak humidity of the day."""
+    with open(path) as f:
         data = json.load(f)
-    now = datetime.datetime.utcnow() + datetime.timedelta(seconds=data.get("utc_offset_seconds", 0))
-    now_local = now.strftime("%Y-%m-%dT%H:00")
     times = data["hourly"]["time"]
-    shift = now.date() - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
-    days = Counter()
+    day0 = datetime.date.fromisoformat(as_of)
+    shift = day0 - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
+    now_local = "{}T{:02d}:00".format(as_of, REPLAY_HOUR)
+    days = {}
     for t, rh in zip(times, data["hourly"]["relative_humidity_2m"]):
         t = (datetime.datetime.fromisoformat(t) + shift).strftime("%Y-%m-%dT%H:%M")
-        if rh is not None and t > now_local and rh >= THRESHOLD:
-            days[t[:10]] += 1
-    return dict(days)
+        if rh is None or t <= now_local:
+            continue
+        d = days.setdefault(t[:10], {"hours": 0, "first": None, "peak": 0})
+        d["peak"] = max(d["peak"], int(rh))
+        if rh >= THRESHOLD:
+            d["hours"] += 1
+            d["first"] = d["first"] or t.replace("T", " ") + ":00"
+    return {d: v for d, v in days.items() if v["hours"]}
+
+
+def damp_hours_by_day(as_of):
+    return {d: v["hours"] for d, v in damp_days(as_of).items()}
 
 
 def run_sample(t):
-    # a run that crosses the hour sees other forecast hours than the expectation: repeat it
-    for _ in range(3):
-        before = damp_hours_by_day()
-        status, body = t.call(RUN + "?replay=sample", method="POST")
-        if damp_hours_by_day() == before:
-            break
-    return status, body, before
+    status, body = t.call(RUN + "?replay=sample", method="POST")
+    return status, body, damp_hours_by_day(t.as_of)
 
 
 def open_issues(t):
@@ -63,7 +72,7 @@ def run(t):
 
     status, body, expected = run_sample(t)
     t.check("task 3: sample run answers without an error", (200, False), (status, str(body.get("result", "failed")).startswith("failed")))
-    t.check("task 3: KPI {} = forecast hours at {}%+ in the sample moved to today".format(KPI, THRESHOLD),
+    t.check("task 3: KPI {} = forecast hours at {}%+ in the sample replayed on asOf, 07:00".format(KPI, THRESHOLD),
             sum(expected.values()), t.get("/api/SC/scbi/v1/kpi/values/" + KPI)["values"][0]["value"])
     by_day = t.get("/api/SC/scbi/v1/kpi/values/{}?expandDimension=day".format(KPI))["values"]
     label = lambda d: "{:%b} {} {}".format(d, d.day, d.year)
@@ -92,5 +101,22 @@ def run(t):
     t.check_map("task 3: repeated run: still one open issue for each very damp day",
                 {day_uid(d): 1 for d in expected}, Counter(i.get("impactedObjectId") for i in issues))
     again = {i.get("impactedObjectId"): i.get("uid") for i in issues}
-    both = set(first) & set(again)  # the same days unless the hour turned between the runs
-    t.check_map("task 3: repeated run keeps the issue of each day", {d: first[d] for d in both}, {d: again[d] for d in both})
+    t.check_map("task 3: repeated run keeps the issue of each day", first, again)
+    _, readings = t.call("/api/SC/scdata/v1/humidityreadings?locationId=" + LOCATION)
+    t.check("task 3: the readings of the replayed sample are marked sample",
+            ["sample"], sorted({r.get("source") for r in readings}) if isinstance(readings, list) else None)
+
+    # the dry forecast: the sample with every hour below 90%, the output of tools/dry_weather.py
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import dry_weather
+    with open(SAMPLE) as f, open(DRY) as g:
+        t.check("task 3: data/weather/open-meteo-dry.json is the dry sample of tools/dry_weather.py", dry_weather.dry(json.load(f)), json.load(g))
+    status, body = t.call(RUN + "?replay=dry", method="POST")
+    t.check("task 3: dry forecast: no very damp hour, no open humidity issue", (200, 0, {}),
+            (status, t.get("/api/SC/scbi/v1/kpi/values/" + KPI)["values"][0]["value"] or 0, Counter(i.get("impactedObjectId") for i in open_issues(t))))
+    t.check("task 3: a replay other than sample, dry or dataset: 400", 400, t.call(RUN + "?replay=storm", method="POST")[0])
+
+    # back to the forecast of the dataset
+    status, body = t.call(RUN + "?replay=dataset", method="POST")
+    t.check("task 3: the forecast of the dataset is the source again", (200, True),
+            (status, str(body.get("source", "")).endswith("open-meteo-sample.json") if isinstance(body, dict) else None))

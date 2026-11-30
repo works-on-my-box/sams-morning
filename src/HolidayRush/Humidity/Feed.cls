@@ -2,8 +2,10 @@
 /// model (objects HumidityReading and HumidityDay), rebuilds the humidity cubes and runs the SCO KPI issue step
 /// for the WarehouseDampHours KPI: SCO raises one issue for each very damp forecast day of the location and
 /// closes the issue of a day that is no longer damp. The feed then writes the day's numbers into the issue.
-/// Weather source: Open-Meteo forecast API (no key; https://open-meteo.com, CC BY 4.0).
-/// Offline: set ^HolidayRush("weatherFile") to a saved Open-Meteo JSON answer to replay it.
+/// Weather source: a saved Open-Meteo answer, the forecast of the dataset (^HolidayRush("weatherFile"), set by
+/// HolidayRush.Setup), replayed on the day of the screen: its "now" is asOf 07:00 at the warehouse, and the readings
+/// are marked "saved" when the file is of that day, "sample" when it is moved to it. A live Open-Meteo forecast
+/// (no key; https://open-meteo.com, CC BY 4.0) is one run: Run(, 1); the hourly service replays the file again.
 /// Usage: write ##class(HolidayRush.Humidity.Feed).Run()
 Class HolidayRush.Humidity.Feed
 {
@@ -15,12 +17,20 @@ Parameter THRESHOLD = 90;
 
 Parameter KPI = "WarehouseDampHours";
 
-ClassMethod Run(locationId As %String = {..#LOCATION}) As %String
+/// The hour of the screen's day a saved forecast is replayed at (07:00 at the warehouse).
+Parameter REPLAYHOUR = 7;
+
+/// The saved forecasts: a sample storm and the same days dry (tools/dry_weather.py).
+Parameter SAMPLEFILE = "/opt/holidayrush/data/weather/open-meteo-sample.json";
+
+Parameter DRYFILE = "/opt/holidayrush/data/weather/open-meteo-dry.json";
+
+ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0) As %String
 {
     set coords = ""
     &sql(SELECT coordinates INTO :coords FROM SC_Data.Location WHERE uid = :locationId)
     if SQLCODE '= 0 quit "location "_locationId_" not found"
-    set loaded = ..Fetch(locationId, coords, $get(^HolidayRush("weatherFile")), ..#THRESHOLD)
+    set loaded = ..Fetch(locationId, coords, $select(live: "", 1: $get(^HolidayRush("weatherFile"))), ..#THRESHOLD, ##class(HolidayRush.AsOf).Date(), ..#REPLAYHOUR)
     for cube = "HumidityCube", "HumidityDayCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         if $$$ISERR(sc) quit
@@ -29,9 +39,10 @@ ClassMethod Run(locationId As %String = {..#LOCATION}) As %String
     quit loaded_"; "_..Evaluate(locationId)
 }
 
-/// Replaces the hourly readings of the location with the last day and the next 3 days, and writes one
-/// HumidityDay per day with forecast hours (an existing day keeps its record, a day that is gone is removed).
-ClassMethod Fetch(locationId As %String, coordinates As %String, replayFile As %String, threshold As %Integer) As %String [ Language = python ]
+/// Replaces the hourly readings of the location with those of the forecast (live: the last day and the next 3 days; a
+/// saved answer: all its days, moved so that its second day is asOf, "now" asOf at <var>replayHour</var>), and writes
+/// one HumidityDay per day with forecast hours (an existing day keeps its record, a day that is gone is removed).
+ClassMethod Fetch(locationId As %String, coordinates As %String, replayFile As %String, threshold As %Integer, asOf As %String = "", replayHour As %Integer = 7) As %String [ Language = python ]
 {
 import json, urllib.request, datetime, iris
 lat, lon = [c.strip() for c in coordinates.split(",")]
@@ -46,12 +57,15 @@ else:
     source = "open-meteo"
 offset = datetime.timedelta(seconds=data.get("utc_offset_seconds", 0))
 now = datetime.datetime.utcnow() + offset
-now_local = now.strftime("%Y-%m-%dT%H:00")
 times = data["hourly"]["time"]
 if replayFile:
-    # a saved answer starts one day before the day it was fetched; move it to today
-    shift = now.date() - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
+    # a saved answer starts one day before the day it was fetched: replayed on the screen's day, asOf at replayHour
+    day0 = datetime.date.fromisoformat(asOf)
+    shift = day0 - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
+    now = datetime.datetime.combine(day0, datetime.time(int(replayHour)))
+    source = "saved" if shift.days == 0 else "sample"
     times = [(datetime.datetime.fromisoformat(t) + shift).strftime("%Y-%m-%dT%H:%M") for t in times]
+now_local = now.strftime("%Y-%m-%dT%H:00")
 try:
     iris.sql.exec("DELETE FROM SC_Data.HumidityReading WHERE locationId = ?", locationId)
 except Exception:

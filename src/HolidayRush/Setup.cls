@@ -29,6 +29,7 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
     do ..CreateScoCaller()
+    do ..Weather(root_"/data/weather/open-meteo-sample.json")
     do ..AddHumidityService()
     do ..AddDecisionProcess()
     do ..WarmUp()
@@ -240,6 +241,14 @@ ClassMethod CreateModel(dir As %String)
         set result = ##class(SC.Core.API.Data.CustomObjectApiImpl).CreateCustomDataObject(body)
         write "Data model object ", body.objectName, ": ", $select(##class(%Dictionary.CompiledClass).%ExistsId("SC.Data."_body.objectName): "created", 1: "NOT created "_result.%ToJSON()), !
     }
+}
+
+/// The forecast of the dataset: the saved Open-Meteo answer <var>file</var> is the humidity feed's source (replayed on
+/// the day of the screen), loaded once before the decisions open; the hourly service replays it.
+ClassMethod Weather(file As %String)
+{
+    set ^HolidayRush("weatherDataset") = file, ^HolidayRush("weatherFile") = file
+    write "Humidity feed (", file, "): ", ##class(HolidayRush.Humidity.Feed).Run(), !
 }
 
 /// Adds the humidity feed to the running SCO production (it fetches on start, then hourly).

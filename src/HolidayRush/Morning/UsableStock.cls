@@ -18,9 +18,11 @@
 /// daily, a component, adds "planDays": for each day the plan baskets short by product of the products made with it,
 /// the component's units they lack ("shortUnits") and the plan's need of it ("need"); relax, JSON {"days": 14, "lots":
 /// [lot ids]}, lets those lots ship with that many days of shelf life left instead of minDays (an offer to stores that
-/// take less; the statuses and ship-by days of the lots stay those of minDays).
+/// take less; the statuses and ship-by days of the lots stay those of minDays); shift, JSON {shipment uid: days}, moves
+/// the arrival of those shipments in transit by that many days (10000: they do not come).
 /// detail 2: detail 1 and, exactly, what is left of each stock lot with its component, ship-by day and status
-/// ("lotsExact"), the purchase price of each component ("price") and each store order past due ("pastDueOrders").
+/// ("lotsExact"), the purchase price of each component ("price"), each store order past due ("pastDueOrders") and the
+/// baskets of each store order ("orderBaskets").
 Class HolidayRush.Morning.UsableStock
 {
 
@@ -30,7 +32,7 @@ Parameter MINDAYS = 21;
 /// Last day of the demand plan the count looks at.
 Parameter HORIZON = "2027-01-31";
 
-ClassMethod Count(asOf As %String = "", delay As %String = "cautious", partial As %Integer = 1, netting As %String = "consume", detail As %Integer = 0, extra As %String = "", daily As %String = "", relax As %String = "") As %String [ Language = python ]
+ClassMethod Count(asOf As %String = "", delay As %String = "cautious", partial As %Integer = 1, netting As %String = "consume", detail As %Integer = 0, extra As %String = "", daily As %String = "", relax As %String = "", shift As %String = "") As %String [ Language = python ]
 {
 import collections, datetime, json, time, iris
 
@@ -110,6 +112,8 @@ for l in pol:
     price_qty[l["productId"]] += num(l["quantity"])
 price = {c: price_sum[c] / price_qty[c] for c in price_qty if price_qty[c]}
 
+shifted = {k: int(v) for k, v in json.loads(shift).items()} if shift else {}
+
 # --- the supply pool of each component: stock lots, shipments in transit, open purchase order lines
 pool = collections.defaultdict(list)
 lots = []
@@ -126,7 +130,7 @@ for l in supl:
     s = sup.get(l["supplyShipmentId"])
     if s and str(s["status"]).upper() == "SHIPPED":
         q = num(l["quantityShipped"])
-        t = max(as_of, day(s["estimatedTimeOfArrival"]) + D.timedelta(days=allow.get(s["supplierId"], 0)))
+        t = max(as_of, day(s["estimatedTimeOfArrival"]) + D.timedelta(days=allow.get(s["supplierId"], 0) + shifted.get(s["uid"], 0)))
         x = {"kind": "shipment", "comp": l["productId"], "id": s["uid"], "line": l["uid"], "qty": q, "left": q, "from": t,
              "exp": None, "supplier": s["supplierId"], "eta": str(s["estimatedTimeOfArrival"])[:10], "committed": str(s["committedTimeOfArrival"])[:10]}
         transit.append(x)
@@ -412,6 +416,7 @@ if int(detail or 0) == 2:
     out["lotsExact"] = {x["id"]: {"left": x["left"], "comp": x["comp"], "boundary": x["boundary"].isoformat(), "status": x["status"]} for x in lots}
     out["price"] = price
     out["pastDueOrders"] = {u: {"baskets": orders[u]["baskets"], "usd": orders[u]["usd"], "store": orders[u]["store"], "status": orders[u]["status"]} for u in past}
+    out["orderBaskets"] = {u: x["baskets"] for u, x in orders.items()}
 if daily_comp:
     out["planDays"] = plan_days
 out["elapsedMs"] = round((time.perf_counter() - started) * 1000)

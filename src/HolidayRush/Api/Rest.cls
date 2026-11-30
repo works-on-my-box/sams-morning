@@ -10,7 +10,8 @@
 /// start over: a request to the keeper of the state in the SCO production, 202 (HolidayRush_Decide). POST
 /// /morning/full-reset — every issue of the decisions closed, deleted and opened again (HolidayRush_Run, not Sam's).
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
-/// POST /humidity/run[?replay=sample] — runs the humidity feed now (needs the resource HolidayRush_Run, not Sam's).
+/// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now: a saved forecast as its source, or one live
+/// run (needs the resource HolidayRush_Run, not Sam's).
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
 /// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
 /// <var>asOf</var> (expired) or before <var>asOf</var> + <var>minDays</var> days, 00:00 (too soon to ship)
@@ -88,20 +89,25 @@ ClassMethod NextLot() As %Status
     quit ..Reply(200, answer)
 }
 
-/// POST /humidity/run[?replay=sample] — runs the humidity feed now (live Open-Meteo, or the saved
-/// sample answer moved to today) and returns the result, the open humidity issues (one per very damp
-/// forecast day, raised by the SCO KPI issue step) and the state of the feed's host in the SCO production.
+/// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now. With replay, the saved forecast it names
+/// (a sample storm, the same days dry, or the forecast of the dataset) becomes the feed's source and is replayed on the
+/// day of the screen, and Sam's decisions are counted again (the damp-air row comes and goes with it); 409 while Sam's
+/// page starts over. Without replay, one run of the live Open-Meteo forecast: the source stays, the decisions are not
+/// counted again, and the hourly service replays the source. Returns the result, the open humidity issues (one per
+/// very damp forecast day, raised by the SCO KPI issue step) and the state of the feed's host in the SCO production.
 ClassMethod RunHumidity() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Running the humidity feed needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
     set replay = $get(%request.Data("replay", 1))
-    if replay = "sample" set ^HolidayRush("weatherFile") = "/opt/holidayrush/data/weather/open-meteo-sample.json"
+    if (replay '= "") && '$listfind($lb("sample", "dry", "dataset"), replay) quit ..Reply(400, {"reason": "badRequest", "error": "replay is sample, dry or dataset"})
+    if (replay '= "") && (##class(HolidayRush.Morning.Keeper).State() = "resetting") quit ..Reply(409, {"error": "Sam's page is starting over", "state": "resetting"})
+    set sample = ##class(HolidayRush.Humidity.Feed).#SAMPLEFILE, dry = ##class(HolidayRush.Humidity.Feed).#DRYFILE
+    if replay '= "" set ^HolidayRush("weatherFile") = $case(replay, "sample": sample, "dry": dry, : $get(^HolidayRush("weatherDataset"), sample))
     try {
-        set result = ##class(HolidayRush.Humidity.Feed).Run()
+        set result = ##class(HolidayRush.Humidity.Feed).Run(, replay = "")
     } catch ex {
         set result = "failed: "_ex.DisplayString()
     }
-    if replay = "sample" kill ^HolidayRush("weatherFile")
     set issues = []
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, description, severity, status, triggerObjectId, impactedObjectType, impactedObjectId FROM SC_Data.Issue"
         _" WHERE issueCategory = 'Humidity' AND status = 'open' ORDER BY impactedObjectId, uid")
@@ -116,7 +122,9 @@ ClassMethod RunHumidity() As %Status
     while stats.Next() {
         if stats.Get("Name") = host set service.status = stats.Get("Status"), service.lastActivityUtc = stats.Get("LastActivity")
     }
-    quit ..Reply(200, {"result": (result), "openHumidityIssues": (issues), "service": (service)})
+    set out = {"result": (result), "source": ($get(^HolidayRush("weatherFile"))), "openHumidityIssues": (issues), "service": (service)}
+    if replay '= "" set out.decisions = ##class(HolidayRush.Morning.Decisions).Refresh()
+    quit ..Reply(200, out)
 }
 
 /// GET /dashboard — the numbers of Sam's page, read from the SCO Business KPIs, for the app's asOf

@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 import urllib.parse
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_morning_numbers import compute, sam_login  # noqa: E402
@@ -181,6 +181,34 @@ def expected_past_due_options(res, as_of):
             "2": {"kind": "warn", "ships": grp([]), "staysLate": grp(f["ids"]), "dueBy": as_of}}
 
 
+DAMP_NUMBERS = {"2026-12-14": ((62, 43124, 224278.00), (46, 20108, 107800.25), "2026-12-17", "2026-12-16"),
+                "2026-12-11": ((38, 35872, 184117.25), (23, 12923, 67941.00), "2026-12-14", "2026-12-13")}
+
+
+def damp_row(rows, as_of):
+    """The damp-air row (type 5): the first very damp day of the forecast of the dataset replayed on asOf, from asOf to
+    asOf + 7, and the goods sensitive to damp air on the shelf (tests/monday_numbers.py, damp_goods). The deadline: the
+    day of the first damp hour, the day before when it is before 07:00, not before asOf."""
+    from test_task3_humidity import damp_days, REPLAY_HOUR
+    import monday_numbers
+    a0 = date.fromisoformat(as_of)
+    days = sorted(d for d in damp_days(as_of) if a0 <= date.fromisoformat(d) <= a0 + timedelta(days=7))
+    goods = monday_numbers.damp_goods(rows, as_of)
+    if not days or not goods["exposed"]["lots"]:
+        return {}
+    first = damp_days(as_of)[days[0]]
+    hour = datetime.fromisoformat(first["first"])
+    deadline = max(a0, hour.date() - timedelta(days=1) if hour.hour < REPLAY_HOUR else hour.date())
+    return {"5-" + days[0]: dict(goods, type=5, baskets=0, usd=goods["exposed"]["usd"], deadline=deadline.isoformat(), day=days[0],
+                                 hours=first["hours"], firstDampHour=first["first"], peak=first["peak"], otherDampDays=days[1:])}
+
+
+def expected_damp_options(f):
+    zero = {"lots": 0, "units": 0, "usd": 0.0}
+    return {"1": {"kind": "cover", "covered": f["exposed"], "leftOpen": zero, "dueBy": f["deadline"], "byItem": f["byItem"]},
+            "2": {"kind": "leave", "covered": zero, "leftOpen": f["exposed"], "dueBy": None}}
+
+
 def recommended_by(key, want):
     """The recommended option under each value of the rule priority, from the effects. Type 1: customer first closes the
     most baskets in the week (the cheaper one on a tie), cheapest is the order with the fewest dollars (the one that
@@ -195,6 +223,10 @@ def recommended_by(key, want):
     if key.startswith("3-"):
         return {"customer first": min(want, key=lambda n: (-want[n]["planBaskets"], want[n]["lossUsd"], int(n))),
                 "cheapest": min(want, key=lambda n: (want[n]["lossUsd"], -want[n]["planBaskets"], int(n)))}
+    if key.startswith("5-"):
+        # damp air: more dollars covered; no dollars to pay in either option
+        return {"customer first": min(want, key=lambda n: (-want[n]["covered"]["usd"], int(n))),
+                "cheapest": min(want, key=lambda n: (0, -want[n]["covered"]["usd"], int(n)))}
     pick = "1" if want["1"]["ships"]["orders"] > 0 else "2"
     return {"customer first": pick, "cheapest": pick}
 
@@ -253,6 +285,9 @@ def run(t):
     wanted.update(rows3)
     if "4-pastDue" in count["findings"]:
         wanted["4-pastDue"] = count["findings"]["4-pastDue"]
+    # the forecast of the dataset is the humidity feed's source (a test before may have left another one)
+    t.call("/api/holidayrush/humidity/run?replay=dataset", method="POST")
+    wanted.update(damp_row(t.csv, as_of))
 
     # the full reset (superuser; for the install and this one check): every issue of the KPI closed, deleted and opened
     # again with new analyses
@@ -300,6 +335,20 @@ def run(t):
             (order, [group[k] for k in order],
              "Sorted: due by {} {} {} first, then baskets, then dollars".format(sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
             ([r.get("decision") for r in listed["decisions"]], [r.get("group") for r in listed["decisions"]], listed.get("sortRule")))
+    # type 2, shipments that hold orders, only with a stake (rule P3): the stake of each supplier's cautious delay and of
+    # its shipments later than any delivery of the data, against the count of tests/monday_numbers.py
+    import monday_numbers
+    res = monday_numbers.count(t.csv, as_of, **monday_numbers.SCREEN)
+    found, _, model2 = monday_numbers.decisions(t.csv, res, monday_numbers.SCREEN)
+    pick = lambda x: None if x is None else tuple(x.get(k) for k in ("orders", "baskets", "planBaskets"))
+    stakes = listed.get("shipmentStakes") or {}
+    t.check_map(NAME + "type 2 by the rule of the stake: each supplier's stake of its cautious delay and of the shipments later than any delivery",
+                {sid: (v["inTransit"], pick(v["stakeOfCautiousDelay"]), v["laterThanAnyDelivery"], pick(v["stakeWithoutThose"])) for sid, v in model2.items()},
+                {sid: (v.get("inTransit"), pick(v.get("stakeOfCautiousDelay")), v.get("laterThanAnyDelivery"), pick(v.get("stakeWithoutThose"))) for sid, v in stakes.items()})
+    t.check(NAME + "type 2: a supplier is a decision only with a stake (none on this data set), no type 2 row in the list",
+            (sorted(d["object"] for d in found if d["type"] == 2), []),
+            (sorted(sid for sid, v in stakes.items() if v.get("stake")), [r.get("decision") for r in listed["decisions"] if r.get("type") == 2]))
+
     covered, next_by, decided = 0, None, {}
     for key in order:
         f = wanted[key]
@@ -320,6 +369,8 @@ def run(t):
             want = expected_options(t.csv, key, f, as_of)
         elif key.startswith("3-"):
             want = expected_lot_options(t.csv, key, f, count, as_of)
+        elif key.startswith("5-"):
+            want = expected_damp_options(f)
         else:
             want = expected_past_due_options(count, as_of)
         got = {}
@@ -330,6 +381,24 @@ def run(t):
                 got[s.get("optionNumber")] = s.get("supportingData")
         t.check_map(NAME + key + ": effect of each option = the count with its order", want, got)
         cost = {n: e["usd"] if key.startswith("1-") else e["writtenOff"]["usd"] if key.startswith("3-") else 0 for n, e in want.items()}
+        if key.startswith("5-"):
+            d = json.loads(a.get("supportingData") or "{}")
+            _, damp_issues = t.call("/api/SC/scdata/v1/issues?triggerObjectId=WarehouseDampHours")
+            day_issue = [x.get("uid") for x in (damp_issues if isinstance(damp_issues, list) else []) if x.get("status") != "closed"
+                         and x.get("impactedObjectId") == "HUMIDITY-LOC-WARE-001-" + f["day"]]
+            t.check(NAME + key + ": damp air: the day, its hours, the other damp days, the source, the open issue of task 3 for the day, can ship",
+                    (f["hours"], f["firstDampHour"], f["peak"], f["otherDampDays"], "sample", day_issue, f["canShip"]),
+                    (d.get("veryDampHours"), d.get("firstDampHour"), d.get("peakHumidity"), d.get("otherDampDays"), d.get("weatherSource"),
+                     [d.get("humidityIssue")], d.get("canShip")))
+            t.check_map(NAME + key + ": covered + left open = the goods sensitive to damp air on the shelf, to the unit and the cent",
+                        {n: (f["exposed"]["lots"], f["exposed"]["units"], f["exposed"]["usd"]) for n in want},
+                        {n: tuple(round(e["covered"][k] + e["leftOpen"][k], 2) for k in ("lots", "units", "usd")) if isinstance(e, dict) and "covered" in e else None
+                         for n, e in got.items()})
+            numbers = DAMP_NUMBERS.get(as_of)
+            if numbers:
+                t.check(NAME + key + ": numbers of decision s209d on this data set (on the shelf; can ship; the day; the deadline)",
+                        numbers, (tuple(d.get("exposed", {}).get(k) for k in ("lots", "units", "usd")), tuple(d.get("canShip", {}).get(k) for k in ("lots", "units", "usd")),
+                                  f["day"], f["deadline"]))
         t.check_map(NAME + key + ": cost of each option = its dollars to pay or write off", cost, {s.get("optionNumber"): s.get("costImpact") for s in scenarios})
         if key.startswith("1-"):
             t.check_map(NAME + key + ": closed in the week + still short in it + too late + after the week = the decision's baskets, to one basket",
@@ -349,7 +418,7 @@ def run(t):
                         lot, ((d.get("row", {}).get("lots"), d.get("row", {}).get("units"), d.get("row", {}).get("usd")),
                               (offer["ships"]["units"], offer["ships"]["usd"]) if offer else None, offer["rowShips"]["units"] if offer else None,
                               rec[0] if rec else None))
-        else:
+        elif key.startswith("4-"):
             t.check_map(NAME + key + ": ships + stays late = the orders past due (orders, baskets)",
                         {n: (f["orders"], f["baskets"]) for n in want},
                         {n: (e["ships"]["orders"] + e["staysLate"]["orders"], e["ships"]["baskets"] + e["staysLate"]["baskets"])
@@ -560,6 +629,31 @@ def run(t):
             (30, []), (sum(1 for x in took_all if x is not None and x <= 10), doubles))
     t.check(NAME + "Sam's start over after one decision: its new analysis waits for Sam within {:.0f} s (three times)".format(READY_S),
             [True] * len(after_one), [x is not None and x <= READY_S for x in after_one])
+
+    # the damp-air row comes and goes with the forecast: dry - no row, SCO closes its issue as no longer valid, no open
+    # issue of task 3; the sample again - the row is back with one open issue; a live run - the list does not change
+    damp = [k for k in wanted if k.startswith("5-")]
+    if damp:
+        uid5 = {r["decision"]: r.get("issue") for r in decisions(t, sam)["decisions"]}.get(damp[0])
+        status, _ = t.call("/api/holidayrush/humidity/run?replay=dry", method="POST")
+        rows_now = [r["decision"] for r in decisions(t, sam)["decisions"]]
+        closed = [(x.get("status"), x.get("resolutionType")) for x in kpi_issues(t) if x.get("uid") == uid5]
+        _, damp_issues = t.call("/api/SC/scdata/v1/issues?triggerObjectId=WarehouseDampHours")
+        t.check(NAME + damp[0] + ": dry forecast: the damp-air row goes, SCO closes its issue as no longer valid, no open issue of task 3",
+                (200, False, [("closed", "noLongerValid")], []),
+                (status, damp[0] in rows_now, closed, [x.get("uid") for x in (damp_issues if isinstance(damp_issues, list) else []) if x.get("status") != "closed"]))
+        asked = time.time()
+        status, _ = t.call("/api/holidayrush/humidity/run?replay=sample", method="POST")
+        took, d = wait_ready(t, sam, asked, len(wanted))
+        open5 = [x.get("uid") for x in kpi_issues(t) if x.get("impactedObjectId") == damp[0] and x.get("status") != "closed"]
+        t.check(NAME + damp[0] + ": the sample again: the row is back, one open issue for it, its analysis waits for Sam within 10 s",
+                (200, True, 1, True), (status, damp[0] in [r["decision"] for r in d["decisions"]], len(open5), took is not None and took <= 10))
+        before = sorted((r["decision"], r.get("issue"), r.get("state")) for r in d["decisions"])
+        t.call("/api/holidayrush/humidity/run", method="POST")
+        after = sorted((r["decision"], r.get("issue"), r.get("state")) for r in decisions(t, sam)["decisions"])
+        t.check(NAME + "a live run of the humidity feed does not change the list", before, after)
+        t.call("/api/holidayrush/humidity/run?replay=dataset", method="POST")
+    t.check(NAME + "Sam cannot run the humidity feed: 403", 403, t.call("/api/holidayrush/humidity/run?replay=sample", auth=sam, method="POST")[0])
 
     # leave the decisions open, as after the install
     status, _, took, d = start_over(t, sam, len(wanted))

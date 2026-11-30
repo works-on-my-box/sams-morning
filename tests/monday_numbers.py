@@ -555,6 +555,33 @@ def screen(rows, as_of, rules=None):
             "top": {"type": found[0]["type"], "object": found[0]["object"]} if found else None}
 
 
+DAMP_CATEGORY, DAMP_ITEMS = "Cookies", {"PART001"}
+
+
+def damp_goods(rows, as_of, min_days=21, location="LOC-WARE-001"):
+    """Goods sensitive to damp air on the shelf on asOf (CrunchCo rule: the product category Cookies and Candy Canes):
+    lots of the warehouse with units left, not expired at asOf 00:00, dollars at the average purchase price; those that
+    can ship by the 21-day rule apart, and the numbers of each item."""
+    sens = {r["ID"] for r in rows("products.csv") if r["Category"] == DAMP_CATEGORY} | DAMP_ITEMS
+    value, qty = defaultdict(float), defaultdict(float)
+    for r in rows("purchaseOrderLines.csv"):
+        value[r["ProductId"]] += float(r["Value"])
+        qty[r["ProductId"]] += float(r["Quantity"])
+    price = {c: value[c] / qty[c] for c in qty if qty[c]}
+    start = as_of + " 00:00:00"
+    edge = day_str(day_no(as_of) + min_days) + " 00:00:00"
+    total, ship, by = [0, 0.0, 0.0], [0, 0.0, 0.0], defaultdict(lambda: [0, 0.0, 0.0])
+    for r in rows("productInventory.csv"):
+        p, q, exp = r["ProductId"], float(r["Quantity"]), r["ExpirationDate"]
+        if p not in sens or q <= 0 or r["LocationId"] != location or (exp and exp < start):
+            continue
+        v = q * price.get(p, 0.0)
+        for x in (total, by[p]) + ((ship,) if not exp or exp >= edge else ()):
+            x[0], x[1], x[2] = x[0] + 1, x[1] + q, x[2] + v
+    fix = lambda x: {"lots": x[0], "units": round(x[1]), "usd": round(x[2], 2)}
+    return {"exposed": fix(total), "canShip": fix(ship), "byItem": {p: [x[0], round(x[1]), round(x[2], 2)] for p, x in sorted(by.items())}}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", default=os.path.join(os.path.dirname(HERE), "dataset"))
