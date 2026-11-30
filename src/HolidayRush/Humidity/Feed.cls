@@ -127,7 +127,7 @@ ClassMethod Evaluate(locationId As %String) As %String
         set issue.issueCategory = "Humidity"
         set issue.source = "HolidayRush"
         set issue.severity = $select(rs.veryDampHours >= 6: 1, 1: 2)
-        set issue.issueData = {"locationId": (locationId), "forecastDay": (rs.isoDay), "veryDampHours": (rs.veryDampHours), "firstDampHour": (rs.firstDampHour), "peakHumidity": (rs.peakHumidity), "advice": "Move cookies and gingerbread away from the dock doors and check them before packing."}.%ToJSON()
+        set issue.issueData = {"locationId": (locationId), "forecastDay": (rs.isoDay), "veryDampHours": (rs.veryDampHours), "firstDampHour": (rs.firstDampHour), "peakHumidity": (rs.peakHumidity), "advice": "Cover the cookies and candy canes before the first damp hour and check them before packing."}.%ToJSON()
         set sc = issue.%Save()
         set out = out_"; "_dayUid_": issue "_issue.uid_" "_$select($$$ISERR(sc): $system.Status.GetErrorText(sc), reopened: "opened again", 1: "updated")
     }
