@@ -20,7 +20,7 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     set ^HolidayRush("dataset") = $select(dataset = "snapshot": "snapshot", 1: "monday")
     set ^HolidayRush("asOf") = $parameter("HolidayRush.AsOf", $select(dataset = "snapshot": "SNAPSHOTDATE", 1: "MONDAYDATE"))
     // Friday's numbers next to Monday's on Sam's page: the contest snapshot is loaded and counted first
-    kill ^HolidayRush("snapshot"), ^HolidayRush("snapshotIds"), ^HolidayRush("weekend")
+    kill ^HolidayRush("snapshot"), ^HolidayRush("snapshotIds"), ^HolidayRush("snapshotPastDue"), ^HolidayRush("weekend")
     if ^HolidayRush("dataset") = "monday" do ##class(HolidayRush.Morning.Baseline).Snapshot(root_"/dataset")
     set loaded = ##class(HolidayRush.Data.Loader).LoadAll(root_$select(dataset = "snapshot": "/dataset", 1: "/dataset-monday"))
     write "Loading CrunchCo data (", ^HolidayRush("dataset"), ", asOf ", ^HolidayRush("asOf"), "): ", loaded, !

@@ -123,7 +123,7 @@ ClassMethod Evaluate(locationId As %String) As %String
         if reopened set issue.status = "open", issue.resolutionType = "", issue.resolutionUser = "", issue.closeTime = ""
         set day = $zdate($zdateh(rs.isoDay, 3), 11)_" "_rs.isoDay
         // SC.Data.Issue.description holds 128 characters; the details go to issueData
-        set issue.description = $extract("Damp air on "_day_": "_rs.veryDampHours_" h at "_..#THRESHOLD_"%+ humidity from "_$extract(rs.firstDampHour, 12, 16)_", peak "_rs.peakHumidity_"%. Move soft goods away from drafty zones.", 1, 128)
+        set issue.description = $extract("Damp air on "_day_": "_rs.veryDampHours_" h at "_..#THRESHOLD_"%+ from "_$extract(rs.firstDampHour, 12, 16)_", peak "_rs.peakHumidity_"%. Cover the cookies and candy canes before the first damp hour.", 1, 128)
         set issue.issueCategory = "Humidity"
         set issue.source = "HolidayRush"
         set issue.severity = $select(rs.veryDampHours >= 6: 1, 1: 2)

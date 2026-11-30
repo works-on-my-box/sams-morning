@@ -15,6 +15,7 @@ ClassMethod Snapshot(dir As %String)
     set loaded = ##class(HolidayRush.Data.Loader).LoadAll(dir)
     set asOf = ##class(HolidayRush.AsOf).#SNAPSHOTDATE
     set ^HolidayRush("snapshot") = ..Tiers(asOf)
+    set ^HolidayRush("snapshotPastDue") = ..PastDueIds(asOf)
     set ^HolidayRush("snapshotIds") = ..Ids(asOf)
     write "Contest snapshot loaded and counted for Friday's numbers (asOf ", asOf, "): ", loaded, !
 }
@@ -54,6 +55,21 @@ ClassMethod Add(out As %DynamicObject)
         set v = $get(^HolidayRush(key))
         if v = "" { do out.%Set(key, "", "null") } else { do out.%Set(key, {}.%FromJSON(v)) }
     }
+}
+
+/// The store orders past their ship date on Friday's snapshot (JSON list of ids; "" on the snapshot itself): the
+/// analysis of the orders past due on Monday says whether they are the same.
+ClassMethod FridayPastDue() As %String
+{
+    quit $get(^HolidayRush("snapshotPastDue"))
+}
+
+/// The ids of the store orders past their ship date on <var>asOf</var> (the count, default rules), as JSON.
+ClassMethod PastDueIds(asOf As %String) As %String [ Language = python ]
+{
+import json, iris
+c = json.loads(iris.cls("HolidayRush.Morning.UsableStock").Count(asOf))
+return json.dumps(next((f["ids"] for f in c["findings"] if f["type"] == 4), []))
 }
 
 /// The three tiers of the count on <var>asOf</var> with the default rules, and the safety margin, as JSON.

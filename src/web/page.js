@@ -1,15 +1,19 @@
-// Sam's Morning: the first screen of Sam's page. It reads three answers of the API with Sam's login -
-// GET /dashboard (tasks 1-4, the data loaded, Friday's snapshot and the weekend), GET /morning/numbers (the three
-// tiers: the usable stock count) and GET /morning/decisions (the strip and the decisions, from their SCO issues) -
-// and builds the page from their fields. Every value goes into the page as text (textContent, new elements);
-// the page counts nothing itself.
+// Sam's Morning: Sam's page. It reads three answers of the API with Sam's login - GET /dashboard (tasks 1-4, the
+// data loaded, Friday's snapshot and the weekend), GET /morning/numbers (the three tiers: the usable stock count) and
+// GET /morning/decisions (the strip and the decisions, from their SCO issues) - and builds the page from their
+// fields. Every value goes into the page as text (textContent, new elements). Sam decides with POST /morning/decide:
+// the row and the strip change at once, SCO's confirmation comes into the row about 5 s later; the priority rule
+// (POST /morning/rules) changes the recommended option at once; Start over (POST /morning/start-over) is a request
+// to the keeper of the state, the page follows it until the decisions are ready again.
 "use strict";
 (function () {
   const cfg = window.HOLIDAYRUSH || {};
   const API = "/api/holidayrush";
   // the IRIS BI dashboard printed as Sam's Monday sheet (GET /bi/pdf)
-  const MONDAY_SHEET = "Holiday Rush/Warehouse";
+  const MONDAY_SHEET = "Holiday Rush/Monday sheet";
   const SCREEN_HOUR = "07:00";
+  // how often the list is read: while a Decide waits for SCO, while the page starts over, otherwise
+  const POLL_DECIDING_MS = 2000, POLL_RESETTING_MS = 1000, POLL_IDLE_MS = 15000;
   let auth = null;
   try { auth = sessionStorage.getItem("holidayrush.auth"); } catch (e) { /* no storage: sign in again */ }
   if (!auth && cfg.demoLogin) auth = "Basic " + btoa(cfg.demoLogin.user + ":" + cfg.demoLogin.password);
@@ -31,6 +35,12 @@
     if (onClick) a.addEventListener("click", e => { e.preventDefault(); onClick(a); });
     return a;
   }
+  function button(text, cls, onClick) {
+    const b = el("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); onClick(b); });
+    return b;
+  }
 
   // ---- formatting
   const num = x => typeof x === "number" ? x.toLocaleString("en-US") : "-";
@@ -45,21 +55,45 @@
   const range = (a, b) => asDate(a).getUTCMonth() === asDate(b).getUTCMonth()
     ? asDate(a).getUTCDate() + "\u2013" + dm(b) : dm(a) + " \u2013 " + dm(b);
   const lotsLine = g => g ? num(g.lots) + " lots \u00b7 " + num(g.units) + " units \u00b7 " + usd(g.usd) : "-";
+  const days = d => num(d) + (d === 1 ? " day" : " days");
   const weatherSource = (s, asOf) => s === "saved" ? "forecast saved " + wdm(asOf) + " " + SCREEN_HOUR + ", Open-Meteo"
     : s === "open-meteo" ? "live forecast" : "sample forecast";
 
+  // ---- the state of the page
+  const S = {
+    dash: null, count: null, dec: null,
+    pending: {},     // decision -> {option, issue}: Decides sent, not answered yet (the row shows them at once)
+    failed: {},      // decision -> reason: the last Decide of the row was refused
+    open: new Set(), // rows opened by Sam
+    sco: new Set(),  // rows with the SCO answer shown
+    scoText: {},     // decision -> the last SCO answer shown
+    mine: false,     // this page decided or started over: no "Decided here ... ago"
+    timer: null
+  };
+
   // ---- the API
-  function get(path) {
-    return fetch(API + path, {headers: auth ? {Authorization: auth} : {}, credentials: "omit"}).then(r => {
-      if (r.status === 401) { const e = new Error("sign in"); e.login = true; throw e; }
-      if (!r.ok) throw new Error(path + " answered " + r.status);
-      return r.json();
-    });
+  function call(path, method, body) {
+    const headers = auth ? {Authorization: auth} : {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return fetch(API + path, {method: method || "GET", headers, credentials: "omit", body: body === undefined ? undefined : JSON.stringify(body)})
+      .then(r => r.text().then(text => {
+        let json = null;
+        try { json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
+        if (r.status === 401) { const e = new Error("sign in"); e.login = true; throw e; }
+        if (!r.ok) {
+          const e = new Error((json && (json.error || json.reason)) || (path + " answered " + r.status));
+          e.status = r.status;
+          throw e;
+        }
+        return json;
+      }));
   }
+  const get = path => call(path);
 
   function showLogin(message) {
     $("today").hidden = true;
     $("tabs").hidden = true;
+    $("startOver").hidden = true;
     $("login").hidden = false;
     $("loginError").textContent = message || "";
   }
@@ -78,13 +112,31 @@
 
   function load() {
     Promise.all([get("/dashboard"), get("/morning/numbers"), get("/morning/decisions")])
-      .then(([dash, count, dec]) => render({dash, count, dec}))
+      .then(([dash, count, dec]) => { S.dash = dash; S.count = count; S.dec = dec; render(); })
       .catch(e => {
         if (e.login) {
           try { sessionStorage.removeItem("holidayrush.auth"); } catch (err) { /* no storage */ }
           showLogin(auth ? "Wrong user name or password." : "");
         } else showError(e.message);
       });
+  }
+
+  // the list is read again: often while a Decide waits or the page starts over, rarely otherwise (another visitor,
+  // the start over by idleness)
+  function schedule() {
+    clearTimeout(S.timer);
+    const ms = S.dec && S.dec.state === "resetting" ? POLL_RESETTING_MS : Object.keys(S.pending).length ? POLL_DECIDING_MS : POLL_IDLE_MS;
+    S.timer = setTimeout(refresh, ms);
+  }
+  function refresh() {
+    return get("/morning/decisions").then(dec => {
+      // while the keeper starts over, the rows Sam decided are reopened one by one: the list stays as it was until ready
+      if (dec.state === "resetting" && S.dec) Object.assign(dec, {decisions: S.dec.decisions, strip: S.dec.strip, watch: S.dec.watch});
+      S.dec = dec;
+      renderDecisions();
+    })
+      .catch(() => { /* the next read tries again */ })
+      .finally(schedule);
   }
 
   // ---- tabs: Today and CrunchCo rules
@@ -97,15 +149,17 @@
   }
   $("tabToday").addEventListener("click", e => { e.preventDefault(); tab("today"); });
   $("tabRules").addEventListener("click", e => { e.preventDefault(); tab("rules"); });
+  $("startOverButton").addEventListener("click", e => { e.preventDefault(); startOver(); });
 
-  function render(ctx) {
-    const {dash, count, dec} = ctx;
-    ctx.fri = dash.snapshot || null;
-    ctx.finding = {};
-    for (const f of count.findings || []) ctx.finding[f.key] = f;
+  function render() {
+    const {dash, count} = S;
+    S.fri = dash.snapshot || null;
+    S.finding = {};
+    for (const f of count.findings || []) S.finding[f.key] = f;
     $("login").hidden = true;
     $("error").hidden = true;
     $("tabs").hidden = false;
+    $("startOver").hidden = false;
 
     const day = $("day");
     day.textContent = longDay(count.asOf) + ", " + SCREEN_HOUR;
@@ -117,17 +171,28 @@
       since.append("Since Friday's snapshot: ", el("b", null, num(w.shipmentsArrived)), " shipments arrived \u00b7 ",
         el("b", null, num(w.newStoreOrders)), " new store orders \u00b7 ", el("b", null, num(w.ordersShipped)), " orders shipped");
     }
-    $("tiers").replaceChildren(tierOrders(ctx), tierPlan(ctx), tierStock(ctx));
-    $("strip").replaceChildren(...strip(dec.strip));
-    $("list").replaceChildren(...list(ctx));
-    $("bottom").replaceChildren(...bottom(ctx));
-    $("rules").replaceChildren(...rules(ctx));
+    $("tiers").replaceChildren(tierOrders(), tierPlan(), tierStock());
+    $("bottom").replaceChildren(...bottom());
+    renderDecisions();
     tab($("tabRules").classList.contains("on") ? "rules" : "today");
+    schedule();
+  }
+
+  // the parts that follow Sam's decisions: the strip, the list, the rules, the start-over line
+  function renderDecisions() {
+    // a Decide the list already shows as deciding or decided needs no local state; a refused one keeps its reason
+    for (const d of S.dec.decisions || []) {
+      if (S.pending[d.decision] && d.state === "decided") delete S.pending[d.decision];
+    }
+    $("strip").replaceChildren(...strip());
+    $("list").replaceChildren(...list());
+    $("rules").replaceChildren(...rules());
+    startOverLine();
   }
 
   // ---- tier 1: this week's store orders, covered or not
-  function tierOrders(ctx) {
-    const o = ctx.count.openOrders, f = ctx.fri && ctx.fri.openOrders, w = ctx.count.week;
+  function tierOrders() {
+    const o = S.count.openOrders, f = S.fri && S.fri.openOrders, w = S.count.week;
     const fri = v => f ? el("span", "fri", "Fri " + v) : null;
     const covered = g => g.orders === 0 ? "all covered" : num(g.orders);
     const cell = (value, label, friValue, cls) => el("div", "cell" + (cls ? " " + cls : ""), el("b", null, value),
@@ -142,7 +207,7 @@
       cell(covered(o.short), o.short.orders === 0 ? "nothing short" : "cannot be made", f && covered(f.short), o.short.orders === 0 ? "good" : ""),
       el("span", "sep"),
       cell(num(o.pastDue.orders), "past their ship date", f && num(f.pastDue.orders))));
-    const s = ctx.dash.safety;
+    const s = S.dash.safety;
     if (s && s.weekShort && s.weekShort.orders === 0 && o.week.orders > 0) {
       t.append(el("p", "note", "All " + num(o.week.orders) + " ship even if every one of the " + num(s.shipmentsMoved)
         + " shipments in transit arrives " + (s.shiftDays === 7 ? "a week" : num(s.shiftDays) + " days") + " late."));
@@ -151,28 +216,28 @@
   }
 
   // ---- tier 2: the plan of the next weeks
-  function tierPlan(ctx) {
-    const p = ctx.count.plan, f = ctx.fri && ctx.fri.plan;
+  function tierPlan() {
+    const p = S.count.plan, f = S.fri && S.fri.plan;
     const t = el("div", "tier");
     t.append(el("h2", null, "Next weeks \u2014 plan", el("span", "sub", "to " + dm(p.to)), el("span", "src", "plan")));
     t.append(el("div", "big", el("b", null, num(p.short)), " of " + num(p.baskets) + " plan baskets cannot be built",
       el("span", "flag", "plan, not orders"), f ? el("span", "fri", "Fri " + num(f.short) + " of " + num(f.baskets)) : null));
     const comps = Object.entries(p.byComponent || {}).sort((a, b) => String(a[1].firstShortDay).localeCompare(String(b[1].firstShortDay)));
     for (const [id, c] of comps) {
-      const finding = ctx.finding["1-" + id];
+      const finding = S.finding["1-" + id];
       const fc = f && f.byComponent ? f.byComponent[id] : null;
       t.append(el("div", "comp", (finding && finding.name ? finding.name + " (" + id + ")" : id) + " runs out on ",
         el("b", null, wdm(c.firstShortDay)), " \u00b7 " + num(c.short) + " baskets",
-        f ? el("span", "fri", "Fri " + (fc ? (fc.firstShortDay === ctx.fri.asOf ? "already " + dm(fc.firstShortDay) : wdm(fc.firstShortDay))
-          + " \u00b7 " + num(fc.short) + " baskets" : "-")) : null));
+        f ? el("span", "fri", fc ? (fc.firstShortDay === S.fri.asOf ? "Fri: ran out " + dm(fc.firstShortDay) : "Fri " + wdm(fc.firstShortDay))
+          + " \u00b7 " + num(fc.short) + " baskets" : "Fri -") : null));
     }
     if (!comps.length) t.append(el("p", "note", "Every plan basket can be built."));
     return t;
   }
 
   // ---- tier 3: stock that will not ship
-  function tierStock(ctx) {
-    const s = ctx.count.stock, f = ctx.fri && ctx.fri.stock;
+  function tierStock() {
+    const s = S.count.stock, f = S.fri && S.fri.stock;
     const t = el("div", "tier");
     t.append(el("h2", null, "Stock", el("span", "sub", "units and dollars"), el("span", "src", "stock")));
     for (const [key, label] of [["wontMakeIt", "will not ship before their ship-by day"],
@@ -180,33 +245,46 @@
       t.append(el("div", "srow", el("span", "lbl", label), el("span", "val", lotsLine(s[key])),
         f ? el("span", "fri", "Fri " + lotsLine(f[key])) : null));
     }
-    t.append(el("p", "note", "Ship-by day: " + num(ctx.count.rules.minDays) + " days of shelf life left. The second and the "
+    t.append(el("p", "note", "Ship-by day: " + num(S.count.rules.minDays) + " days of shelf life left. The second and the "
       + "third together are the task 4 indicator below (expiring inventory)."));
     return t;
   }
 
-  // ---- the strip of decisions
-  function strip(s) {
+  // ---- the strip of decisions: as the API counts it, and a Decide just sent counted at once
+  function strip() {
+    const s = JSON.parse(JSON.stringify(S.dec.strip));
+    for (const d of S.dec.decisions || []) {
+      const p = S.pending[d.decision];
+      if (!p || d.state !== "open") continue;
+      const o = (d.options || []).find(x => x.option === p.option);
+      s.made += 1;
+      s.withoutDecision.baskets -= d.baskets;
+      if (s.withoutDecision[d.basis] !== undefined) s.withoutDecision[d.basis] -= d.baskets;
+      s.decidedWaiting.baskets += d.baskets;
+      if (o && o.effect && typeof o.effect.closes === "number") s.decidedWaiting.coveredToday += o.effect.closes;
+      if (o && o.effect && o.effect.nextOrderBy && (!s.decidedWaiting.nextOrderBy || o.effect.nextOrderBy < s.decidedWaiting.nextOrderBy)) {
+        s.decidedWaiting.nextOrderBy = o.effect.nextOrderBy;
+      }
+    }
     const b = v => el("b", null, v);
     const wd = s.withoutDecision, dw = s.decidedWaiting, z = s.tooLateToday ? s.tooLateToday.baskets : 0;
-    const parts = [
+    return [
       el("span", null, "Decisions: ", b(num(s.made)), " of " + num(s.decisions) + " made"),
       el("span", null, "without a decision: ", b(num(wd.baskets)), " baskets (orders " + num(wd.orders) + " \u00b7 plan " + num(wd.plan) + ")"),
       el("span", null, "decided, waiting: ", b(num(dw.baskets)),
         dw.coveredToday || dw.nextOrderBy ? el("span", "cap", " (covered by today's order: " + num(dw.coveredToday)
           + (dw.nextOrderBy ? " \u00b7 next order by " + dm(dw.nextOrderBy) : "") + ")") : null),
       el("span", null, "too late for any decision today: ", b(z ? num(z) + " baskets" : "none"))];
-    return parts;
   }
 
   // ---- the list of decisions: due by the Sunday of the screen's week first, then later
-  const KIND = {1: "Order now", 2: "Shipments", 3: "Lots", 4: "Late orders", 5: "Damp air"};
+  const KIND = {1: "Order", 2: "Shipments", 3: "Lots", 4: "Late orders", 5: "Damp air"};
   const FIRST_SCREEN = 8;
 
-  function list(ctx) {
-    const out = [el("p", "sort", ctx.dec.sortRule || "")];
-    const decisions = ctx.dec.decisions || [];
-    const sunday = ctx.count.week.to;
+  function list() {
+    const out = [el("p", "sort", S.dec.sortRule || "")];
+    const decisions = S.dec.decisions || [];
+    const sunday = S.count.week.to;
     let shown = 0, more = null;
     // more than FIRST_SCREEN decisions: the rest folded under one line
     const put = node => {
@@ -221,45 +299,123 @@
       if (!rows.length) continue;
       put(el("h3", "group", title));
       for (const x of rows) {
-        put(row(x, ctx));
+        put(row(x));
         shown += 1;
       }
     }
     if (!decisions.length) out.push(el("p", "note", "No decision waits for Sam."));
+    if ((S.dec.watch || []).length) out.push(watch(S.dec.watch));
     return out;
   }
 
-  function title(x, ctx) {
+  // components below their lower threshold that limit no plan basket: watched, not decided
+  function watch(items) {
+    const r = el("details", "row watch");
+    r.open = S.open.has("watch");
+    r.addEventListener("toggle", () => { if (r.open) S.open.add("watch"); else S.open.delete("watch"); });
+    r.append(el("summary", null, el("span", "kind", "Watch"),
+      el("span", "what", el("span", "title", items.map(i => i.item + " " + i.name).join(", "))), el("span", "due", "no decision")));
+    const b = el("div", "body");
+    for (const i of items) {
+      b.append(el("p", null, el("b", null, i.item + " " + i.name), ": usable on hand " + num(i.usableOnHand) + ", lower threshold "
+        + num(i.lowerThreshold) + ", upper " + num(i.upperThreshold) + "; in transit " + num(i.inTransit) + ", open purchases "
+        + num(i.openPurchases) + ". Below its lower threshold, but every plan basket with it can be built to " + dm(S.count.plan.to)
+        + ", so no order is due today."));
+    }
+    r.append(b);
+    return r;
+  }
+
+  function title(x) {
     const d = (x.analysis && x.analysis.data) || {};
     if (x.type === 1) {
-      const f = ctx.finding[x.decision] || {};
+      const f = S.finding[x.decision] || {};
       return "Order " + (f.name ? f.name + " (" + x.id + ")" : x.label) + " \u00b7 " + num(x.baskets) + " plan baskets short"
         + (f.firstShortDay ? " from " + dm(f.firstShortDay) : "");
     }
     if (x.type === 4) {
-      const pd = ctx.count.openOrders.pastDue;
+      const pd = S.count.openOrders.pastDue;
       return num(d.orders) + " orders past due (" + num(pd.notStarted.orders) + " not started \u00b7 " + num(pd.partlyShipped.orders)
         + " remainders of partly shipped) \u00b7 " + num(x.baskets) + " baskets \u00b7 " + num(d.stores) + " stores";
     }
     if (x.type === 3) return x.label + " \u00b7 " + lotsLine(d.row);
     if (x.type === 5) {
       return x.label + " \u00b7 goods sensitive to damp air on the shelf: " + lotsLine(d.exposed) + " \u00b7 "
-        + weatherSource(d.weatherSource, ctx.count.asOf);
+        + weatherSource(d.weatherSource, S.count.asOf);
     }
     return x.label + " \u00b7 " + num(x.baskets) + " baskets";
   }
 
-  function row(x, ctx) {
+  // the main effect of an option, in one line
+  function mainEffect(x, o) {
+    const e = o.effect || {}, d = (x.analysis && x.analysis.data) || {};
+    if (x.type === 1 && e.freeUntil === undefined) {
+      return "closes " + num(e.closes) + (d.window ? " of " + range(d.window[0], d.window[1]) : "") + " \u00b7 " + usd(e.usd);
+    }
+    if (x.type === 1) return "free until " + wdm(e.freeUntil);
+    return facts(x, o, d)[0];
+  }
+
+  // what Sam waits for once he has decided (the event and its day)
+  function waitingFor(x, o) {
+    const e = (o && o.effect) || {};
+    if (x.type === 1) return e.freeUntil !== undefined ? "the next sheet: no order today" : "the order to arrive " + wdm(e.arrival);
+    if (x.type === 3) {
+      if (e.kind === "offer") return "the stores' answer";
+      if (e.kind === "writeOff") return "the write-off today";
+      return e.dueBy ? "orders until " + wdm(e.dueBy) : "the next sheet";
+    }
+    if (x.type === 4) return e.kind === "shipToday" ? "today's shipments" : "the stores' new date";
+    if (x.type === 5) {
+      const d = (x.analysis && x.analysis.data) || {};
+      return e.kind === "cover" ? "the goods covered before " + String(d.firstDampHour || "").slice(11, 16) + " on " + wdm(d.firstDampHour)
+        : "the end of the damp day " + wdm(d.firstDampHour);
+    }
+    return "the next sheet";
+  }
+
+  // the state of a row: open, deciding (sent, SCO has not confirmed), decided (closed in SCO), closed
+  function stateOf(x) {
+    if (x.state === "decided") return {state: "decided", option: x.decided && x.decided.option, user: x.decided && x.decided.user};
+    if (S.pending[x.decision]) return {state: "deciding", option: S.pending[x.decision].option};
+    if (x.state === "deciding") return {state: "deciding", option: x.deciding && x.deciding.option};
+    if (x.state === "closed") return {state: "closed"};
+    return {state: "open"};
+  }
+
+  function row(x) {
+    const st = stateOf(x);
     const today = !!x.deadlineToday;
-    const r = el("details", "row" + (today ? " today" : ""));
+    const r = el("details", "row" + (today ? " today" : "") + (st.state !== "open" ? " " + st.state : ""));
     r.dataset.decision = x.decision;
-    r.append(el("summary", null, el("span", "kind", KIND[x.type] || "Decision"), el("span", "what", title(x, ctx)),
+    r.dataset.state = st.state;
+    r.open = S.open.has(x.decision);
+    r.addEventListener("toggle", () => { if (r.open) S.open.add(x.decision); else S.open.delete(x.decision); });
+    const what = el("span", "what", el("span", "title", title(x)));
+    const chosen = (x.options || []).find(o => o.option === st.option);
+    if (st.state === "deciding" || st.state === "decided") {
+      what.append(el("span", "line decidedLine", "Decided: " + (chosen ? chosen.name : "option " + st.option) + " \u00b7 waiting for " + waitingFor(x, chosen)));
+      if (x.type === 1 && chosen && chosen.effect) {
+        const e = chosen.effect;
+        what.append(el("span", "line", "closes " + num(e.closes) + " \u00b7 stays short " + num(e.remains) + " \u00b7 cannot be saved " + num(e.cantSave)
+          + " \u00b7 after the week " + num(e.beyond) + ", next order by " + wdm(e.nextOrderBy)));
+      }
+      what.append(el("span", "line sub " + st.state, st.state === "deciding" ? "Sent to SCO workflow\u2026"
+        : "Closed in SCO \u00b7 resolution user " + (st.user || "-")));
+    } else if (st.state === "closed") {
+      what.append(el("span", "line sub", "Closed in SCO"));
+    } else {
+      const rec = (x.options || []).find(o => o.recommended);
+      if (rec) what.append(el("span", "line rec1", "Recommended: " + rec.name + " \u00b7 " + mainEffect(x, rec)));
+    }
+    if (S.failed[x.decision]) what.append(el("span", "line failed", "Not decided: " + S.failed[x.decision]));
+    r.append(el("summary", null, el("span", "kind", KIND[x.type] || "Decision"), what,
       el("span", "due", today ? "today" : "by " + wdm(x.deadline))));
-    r.append(body(x, ctx));
+    r.append(body(x, st));
     return r;
   }
 
-  function body(x, ctx) {
+  function body(x, st) {
     const a = x.analysis || {}, d = a.data || {};
     const b = el("div", "body");
     if (a.why) b.append(el("p", "why", a.why));
@@ -267,13 +423,15 @@
     const rb = d.recommendedBy || {};
     const same = Object.keys(rb).length > 1 && new Set(Object.values(rb)).size === 1;
     b.append(el("p", "rec", same ? "Recommended: the same option under both rules \u00b7 from the SCO issue analysis"
-      : "Recommended under '" + ctx.dec.priority + "' \u00b7 from the SCO issue analysis"));
+      : "Recommended under '" + S.dec.priority + "' \u00b7 from the SCO issue analysis"));
     const ol = el("ol", "options");
-    for (const o of x.options || []) ol.append(option(x, o, d));
+    const can = st.state === "open" && S.dec.state !== "resetting";
+    for (const o of x.options || []) ol.append(option(x, o, d, can, st));
     b.append(ol);
     const pre = el("pre", "sco");
-    pre.hidden = true;
-    b.append(el("div", "links", link("Issue in SCO", "#", () => issue(x, pre))), pre);
+    pre.hidden = !S.sco.has(x.decision);
+    b.append(el("div", "links", link("Issue in SCO", "#", () => issue(x, pre, true))), pre);
+    if (!pre.hidden) issue(x, pre, false);
     return b;
   }
 
@@ -315,17 +473,25 @@
     return out;
   }
 
-  function option(x, o, d) {
-    const li = el("li", "opt" + (o.recommended ? " recommended" : ""));
-    li.append(el("div", "oname", el("b", null, o.name), o.recommended ? el("span", "badge", "recommended") : null));
+  function option(x, o, d, can, st) {
+    const li = el("li", "opt" + (o.recommended ? " recommended" : "") + (st.option === o.option && st.state !== "open" ? " chosen" : ""));
+    const head = el("div", "oname", el("b", null, o.name), o.recommended ? el("span", "badge", "recommended") : null);
+    if (st.state === "open") {
+      const btn = button("Decide", "decide", () => decide(x, o));
+      btn.disabled = !can;
+      head.append(btn);
+    } else if (st.option === o.option) {
+      head.append(el("span", "badge chosenBadge", st.state === "decided" ? "decided" : "deciding"));
+    }
+    li.append(head);
     li.append(el("div", "facts", ...facts(x, o, d).map(s => el("span", null, s))));
     const loss = o.effect && o.effect.lossByOrderDay;
     if (loss) {
-      const days = Object.keys(loss).sort(), top = Math.max(...days.map(k => loss[k]));
+      const keys = Object.keys(loss).sort(), top = Math.max(...keys.map(k => loss[k]));
       li.append(el("div", "note", "Baskets" + (d.window ? " of " + range(d.window[0], d.window[1]) : "")
         + " lost if the order is placed on:"));
       const w = el("div", "wait");
-      for (const k of days) {
+      for (const k of keys) {
         w.append(el("span", "c" + (loss[k] === 0 ? " zero" : loss[k] === top ? " all" : ""), el("small", null, wdm(k)), num(loss[k])));
       }
       li.append(w);
@@ -334,13 +500,85 @@
     return li;
   }
 
+  // ---- Decide: the row and the strip change at once; SCO confirms in the row; a refusal puts them back
+  function decide(x, o) {
+    if (S.pending[x.decision] || S.dec.state === "resetting") return;
+    S.pending[x.decision] = {option: o.option, issue: x.issue};
+    delete S.failed[x.decision];
+    S.mine = true;
+    renderDecisions();
+    schedule();
+    call("/morning/decide", "POST", {issue: x.issue, option: o.option})
+      .then(() => get("/morning/decisions"))
+      .then(dec => { delete S.pending[x.decision]; S.dec = dec; renderDecisions(); })
+      .catch(e => {
+        delete S.pending[x.decision];
+        S.failed[x.decision] = (e.status ? e.status + " - " : "") + e.message;
+        return get("/morning/decisions").then(dec => { S.dec = dec; }).catch(() => {}).then(renderDecisions);
+      })
+      .finally(schedule);
+  }
+
+  // ---- the priority rule: the recommended option changes at once (the analyses hold both), then the API confirms
+  function setPriority(value) {
+    if (value === S.dec.priority) return;
+    const before = S.dec.priority;
+    S.dec.priority = value;
+    for (const d of S.dec.decisions || []) {
+      const by = d.analysis && d.analysis.data && d.analysis.data.recommendedBy;
+      if (by && by[value]) for (const o of d.options || []) o.recommended = o.option === by[value] ? 1 : 0;
+    }
+    S.mine = true;
+    renderDecisions();
+    call("/morning/rules", "POST", {priority: value})
+      .then(() => get("/morning/decisions"))
+      .then(dec => { S.dec = dec; renderDecisions(); })
+      .catch(e => {
+        $("priorityError").textContent = "The rule did not change: " + e.message;
+        return get("/morning/decisions").then(dec => { S.dec = dec; }).catch(() => { S.dec.priority = before; }).then(renderDecisions);
+      });
+  }
+
+  // ---- Start over: a request to the keeper of the state; the page follows it until the decisions are ready
+  function startOver() {
+    if (S.dec && S.dec.state === "resetting") return;
+    S.mine = true;
+    S.failed = {};
+    S.dec.state = "resetting";
+    renderDecisions();
+    call("/morning/start-over", "POST").catch(e => { $("startOverLine").textContent = "Start over failed: " + e.message; })
+      .finally(() => { clearTimeout(S.timer); S.timer = setTimeout(refresh, POLL_RESETTING_MS); });
+  }
+
+  function startOverLine() {
+    const line = $("startOverLine"), dec = S.dec;
+    line.textContent = "";
+    $("startOverButton").disabled = dec.state === "resetting";
+    if (dec.state === "resetting") {
+      const est = typeof dec.lastStartOverSeconds === "number" && dec.lastStartOverSeconds > 0 ? Math.ceil(dec.lastStartOverSeconds) : null;
+      line.append("Starting over: SCO opens the decided issues again" + (est ? ", about " + num(est) + " s" : "") + "\u2026");
+      line.hidden = false;
+      return;
+    }
+    if (!S.mine && dec.strip && dec.strip.made > 0 && typeof dec.lastActionSecondsAgo === "number") {
+      const minutes = Math.floor(dec.lastActionSecondsAgo / 60);
+      line.append((minutes < 1 ? "Decided here less than a minute ago" : "Decided here " + num(minutes) + " min ago") + " \u00b7 ",
+        link("Start over", "#", startOver));
+      line.hidden = false;
+      return;
+    }
+    line.hidden = true;
+  }
+
   // "Issue in SCO": the answer of the SCO data API for the issue, as it is
-  function issue(x, pre) {
-    if (!pre.hidden) { pre.hidden = true; return; }
+  function issue(x, pre, toggle) {
+    if (toggle && !pre.hidden) { pre.hidden = true; S.sco.delete(x.decision); return; }
     pre.hidden = false;
-    pre.textContent = x.state === "deciding" ? "SCO is closing this issue\n" : "Loading the SCO answer for issue " + x.issue + "...";
+    S.sco.add(x.decision);
+    const closing = stateOf(x).state === "deciding" ? "SCO is closing this issue\n" : "";
+    pre.textContent = closing + (S.scoText[x.decision] || "Loading the SCO answer for issue " + x.issue + "\u2026");
     get("/morning/issue/" + encodeURIComponent(x.issue))
-      .then(answer => { pre.textContent = (x.state === "deciding" ? "SCO is closing this issue\n" : "") + JSON.stringify(answer, null, 1); })
+      .then(answer => { S.scoText[x.decision] = JSON.stringify(answer, null, 1); pre.textContent = closing + S.scoText[x.decision]; })
       .catch(e => { pre.textContent = "The SCO answer could not be read: " + e.message; });
   }
 
@@ -358,8 +596,8 @@
     return t;
   }
 
-  function bottom(ctx) {
-    const d = ctx.dash, k = d.kpis, ex = k.expiringInventory, so = k.supplierOnTime;
+  function bottom() {
+    const d = S.dash, k = d.kpis, ex = k.expiringInventory, so = k.supplierOnTime;
     const pct = v => typeof v === "number" ? v.toFixed(1) + "%" : "-";
     const tiles = el("div", "tiles");
     for (const [name, value, note] of [
@@ -409,27 +647,38 @@
       .catch(e => { if (w) w.close(); a.textContent = "Monday sheet (PDF): " + e.message; });
   }
 
-  // ---- the rules of CrunchCo, as values
-  function rules(ctx) {
-    const r = ctx.count.rules, dr = ctx.dash.rules || {}, sup = ctx.count.suppliers || {};
+  // ---- the rules of CrunchCo: the priority is a switch, the others are values
+  function rules() {
+    const r = S.count.rules, dr = S.dash.rules || {}, sup = S.count.suppliers || {};
     const allow = [...new Set(Object.values(sup).map(s => s.allowanceDays))];
     let offerDays = null;
-    for (const x of ctx.dec.decisions || []) for (const o of x.options || []) {
+    for (const x of S.dec.decisions || []) for (const o of x.options || []) {
       if (o.effect && o.effect.kind === "offer") offerDays = o.effect.shelfLifeDays;
     }
     const items = (dr.dampItems || []).map(i => i.name + ", " + i.id);
+    const sw = el("span", "switch");
+    for (const v of ["customer first", "cheapest"]) {
+      const b = button(v, "sw" + (S.dec.priority === v ? " on" : ""), () => setPriority(v));
+      b.setAttribute("aria-pressed", S.dec.priority === v ? "true" : "false");
+      b.disabled = S.dec.state === "resetting";
+      sw.append(b);
+    }
     const rows = [
-      ["Priority of the recommended option", ctx.dec.priority,
-        "customer first: the option that protects the most baskets, orders and stores; cheapest: the one with the fewest dollars."],
+      ["Priority of the recommended option", sw,
+        "customer first: the option that protects the most baskets, orders and stores; cheapest: the one with the fewest dollars. "
+          + "The recommended option changes at once: every SCO issue analysis holds the choice under both."],
       ["Allowance for a supplier's delay", r.delay,
-        "cautious: the 80th percentile of the supplier's delays on its delivered shipments; normal: their median. Now "
-        + (allow.length === 1 ? num(allow[0]) + " days for every supplier" : Object.entries(sup).map(([k, s]) => k + " " + num(s.allowanceDays)).join(", ")) + "."],
+        "cautious: the 80th percentile of the supplier's delays on its delivered shipments; normal: their median. Now"
+        + (allow.length === 1 ? " " + days(allow[0]) + " for every supplier" : ": " + Object.entries(sup).map(([k, s]) => k + " " + days(s.allowanceDays)).join(", ")) + "."],
       ["Shelf life a store requires", num(r.minDays) + " days", "The same for every store: a lot ships only with at least this much shelf life left."],
       ["Shelf life in an offer to stores", offerDays === null ? "-" : num(offerDays) + " days", "The store rule minus a week."],
       ["Very damp air", dr.veryDampFrom === undefined ? "-" : num(dr.veryDampFrom) + "% humidity and above", "An hour of the forecast at this humidity or more is very damp."],
       ["Goods sensitive to damp air", dr.dampCategory ? "the category " + dr.dampCategory + (items.length ? " and " + items.join(", ") : "") : "-",
         "The goods the damp-air decision covers."]];
-    return [el("h2", null, "CrunchCo rules"), table([["Rule"], ["Value"], ["What it means"]], rows)];
+    const t = table([["Rule"], ["Value"], ["What it means"]], rows);
+    const err = el("p", "warn");
+    err.id = "priorityError";
+    return [el("h2", null, "CrunchCo rules"), t, err];
   }
 
   load();

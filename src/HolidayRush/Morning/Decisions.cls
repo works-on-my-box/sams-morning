@@ -57,6 +57,7 @@ ClassMethod Refresh() As %DynamicObject
     set asOf = ##class(HolidayRush.AsOf).Date(), stakes = '$data(^HolidayRush("shipmentStakes", asOf))
     set all = {}.%FromJSON(..Records(stakes)), records = all.records
     if stakes set ^HolidayRush("shipmentStakes", asOf) = all.shipmentStakes.%ToJSON()
+    set ^HolidayRush("watch", asOf) = all.watch.%ToJSON()
     // the records are written by this code only (embedded SQL): Sam himself has no SQL writes
     set keys = "", error = ""
     set iter = records.%GetIterator()
@@ -159,6 +160,10 @@ ClassMethod List() As %DynamicObject
     set a0 = $zdateh(##class(HolidayRush.AsOf).Date(), 3), weekday = ($zdate(a0, 10) + 6) # 7
     set sunday = a0 + ((7 - weekday) # 7) + 6, day = $zdate(sunday, 2)
     set out.shipmentStakes = {}.%FromJSON($get(^HolidayRush("shipmentStakes", ##class(HolidayRush.AsOf).Date()), "{}"))
+    // watched, not decided: components below their lower threshold that limit no plan basket
+    set out.watch = [].%FromJSON($get(^HolidayRush("watch", ##class(HolidayRush.AsOf).Date()), "[]"))
+    // seconds since a visitor's last action (Decide, a rule, Start over) when there was one since the last start over
+    do out.%Set("lastActionSecondsAgo", $select($get(^HolidayRush("keeper", "dirty")): ..Now() - $get(^HolidayRush("keeper", "lastAction"), ..Now()), 1: ""), $select($get(^HolidayRush("keeper", "dirty")): "number", 1: "null"))
     set out.sortRule = "Sorted: due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first, then baskets, then dollars"
     set kpi = ..#KPI
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.ID, i.uid,"
@@ -578,15 +583,20 @@ return json.dumps({"key": key, "issueDescription": title[:128], "severity": 3 if
 
 /// The decision records of the count for Refresh: type 1 with baskets at stake (a component below its threshold that the
 /// plan still covers is only watched); type 3 in four rows (LotRows); type 4 in one row; and the stakes of type 2
-/// (ShipmentStakes, when <var>stakes</var> is 1). Returns {records, shipmentStakes}.
+/// (ShipmentStakes, when <var>stakes</var> is 1). Returns {records, shipmentStakes, watch}: watch, the components below
+/// their lower threshold that limit no plan basket (not decisions: no issue, not in the strip).
 ClassMethod Records(stakes As %Boolean = 1) As %String [ Language = python ]
 {
 import json, iris
 
 me = iris.cls("HolidayRush.Morning.Decisions")
 c = json.loads(iris.cls("HolidayRush.Morning.UsableStock").Count("", "cautious", 1, "consume", 2))
-out = []
+out, watch = [], []
 for f in c["findings"]:
+    if f["type"] == 1 and f["baskets"] == 0:
+        # below its lower threshold, but the plan is covered: watched, not a decision
+        watch.append({"item": f["id"], "name": f["name"], "usableOnHand": f["usableOnHand"], "lowerThreshold": f["lowerThreshold"],
+                      "upperThreshold": f["upperThreshold"], "inTransit": f["inTransit"], "openPurchases": f["openPurchases"]})
     if f["type"] == 1 and f["baskets"] > 0:
         out.append({"uid": f["key"], "type": 1, "objectType": "Product", "objectId": f["id"], "label": f["id"] + " " + f["name"],
                     "baskets": f["baskets"], "basis": "plan", "deadline": f["deadline"], "usd": 0})
@@ -607,7 +617,7 @@ if damp.get("day") and damp["exposed"]["lots"] > 0:
 # type 2 only with a stake: the shipments in transit of each supplier and what they hold (ShipmentStakes)
 held = json.loads(me.ShipmentStakes(json.dumps({"asOf": c["asOf"], "orders": c["orders"], "orderBaskets": c["orderBaskets"],
                                                 "plan": c["plan"], "suppliers": c["suppliers"]}))) if int(stakes) else {}
-return json.dumps({"records": out, "shipmentStakes": held})
+return json.dumps({"records": out, "shipmentStakes": held, "watch": watch})
 }
 
 /// Type 2, shipments that hold orders, by the rule of the stake: for each supplier with shipments in transit, (a) what
@@ -749,9 +759,11 @@ for n, k in enumerate(kinds, 1):
     else:
         e = offer()
         name = "Offer them to stores that take {} days".format(offer_days)
+        # the lots of the row that ship take the place of other lots only when they are at least one unit more than what leaves
+        displaced = ", the rest of them take the place of other lots" if e["rowShips"]["units"] - e["ships"]["units"] >= 1 else ""
         text = ("Offer the {} to stores that take {} days of shelf life instead of 21. In all {} more units leave the warehouse (${:,.2f}); "
-                "{} units of these lots ship, the rest of them take the place of other lots; {} units (${:,.2f}) stay; plan baskets closed: {}.").format(
-            lot_text, offer_days, num(e["ships"]["units"]), e["ships"]["usd"], num(e["rowShips"]["units"]), num(e["stays"]["units"]), e["stays"]["usd"],
+                "{} units of these lots ship{}; {} units (${:,.2f}) stay; plan baskets closed: {}.").format(
+            lot_text, offer_days, num(e["ships"]["units"]), e["ships"]["usd"], num(e["rowShips"]["units"]), displaced, num(e["stays"]["units"]), e["stays"]["usd"],
             num(e["planBaskets"]))
     options.append({"number": str(n), "name": name[:64], "effect": e, "description": text,
                     "costImpact": e["writtenOff"]["usd"], "timeImpact": 0, "feasibility": 1})
@@ -763,6 +775,10 @@ recommendation = "Customer first: option {}. Cheapest: option {}.".format(by["cu
 why = ("KPI MorningDecisions: {} - {}. Stock ships by expiration date, the earliest lots first, and store orders past due go first: these lots "
        "are already first in line for every order and plan day before their ship-by day (21 days of shelf life left), so there is nothing to "
        "reserve them for. Dollars at the average purchase price.").format(lot_text, what)
+if key == "3-pastBoundary":
+    # a lot ships today at 14 days of shelf life when it expires 14 days from now or later: its ship-by day is a week ago or later
+    edge = (as_of - D.timedelta(days=int(count._GetParameter("MINDAYS")) - offer_days)).isoformat()
+    why += " At {} days of shelf life, {} of these {} lots can ship today.".format(offer_days, sum(1 for i in r["ids"] if lots[i]["boundary"] >= edge), r["lots"])
 impact = "{} items: {}. First ship-by day {}.".format(len(r["items"]), ", ".join(r["items"]), fmt(r["firstBoundary"]))
 data = {"key": key, "baskets": 0, "basis": "stock", "row": {"lots": r["lots"], "units": r["units"], "usd": r["usd"], "firstBoundary": r["firstBoundary"]},
         "recommendedBy": by, "recommendedFlagFor": "customer first"}
@@ -822,6 +838,12 @@ pd = base["openOrders"]["pastDue"]
 why = ("KPI MorningDecisions: {} store orders are past their ship date ({} not started, {} the rest of partly shipped orders), {} baskets, "
        "{} stores, ${:,.2f}. The count serves them first: this week's orders and the plan on this screen are counted after them.").format(
     num(f["orders"]), num(f["orders"] - pd["partlyShipped"]["orders"]), num(pd["partlyShipped"]["orders"]), num(f["baskets"]), f["stores"], f["usd"])
+# Monday: the orders past due on Friday's snapshot (HolidayRush.Morning.Baseline)
+friday = set(json.loads(iris.cls("HolidayRush.Morning.Baseline").FridayPastDue() or "[]"))
+if friday and set(f["ids"]) == friday:
+    why += " These are the same {} orders that were past due on Friday's snapshot.".format(num(f["orders"]))
+elif friday & set(f["ids"]):
+    why += " {} of these {} orders were already past due on Friday's snapshot.".format(num(len(friday & set(f["ids"]))), num(f["orders"]))
 impact = "{} of the {} orders assemble from the shelf today; {} lack an item.".format(num(len(ship)), num(f["orders"]), num(len(rest)))
 data = {"key": key, "baskets": f["baskets"], "basis": "orders", "orders": f["orders"], "stores": f["stores"], "usd": f["usd"],
         "recommendedBy": by, "recommendedFlagFor": "customer first"}
