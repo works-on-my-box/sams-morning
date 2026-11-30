@@ -155,8 +155,8 @@ ClassMethod List() As %DynamicObject
     set out = {"state": (##class(HolidayRush.Morning.Keeper).State()), "lastStartOverSeconds": (##class(HolidayRush.Morning.Keeper).LastResetSeconds()),
         "priority": (..Priority()), "decisions": [],
         "strip": {"decisions": 0, "made": 0, "withoutDecision": {"baskets": 0, "orders": 0, "plan": 0}, "decidedWaiting": {"baskets": 0, "coveredToday": 0, "nextOrderBy": null}, "tooLateToday": {"baskets": 0}}}
-    // the list in two groups: due by the Sunday of the screen's week (today and past due included), then later; inside a
-    // group, baskets, then dollars
+    // the list: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars), then the rest by
+    // their last day (the deadline, or today when it is past), baskets, then dollars; the order does not follow the state
     set a0 = $zdateh(##class(HolidayRush.AsOf).Date(), 3), weekday = ($zdate(a0, 10) + 6) # 7
     set sunday = a0 + ((7 - weekday) # 7) + 6, day = $zdate(sunday, 2)
     set out.shipmentStakes = {}.%FromJSON($get(^HolidayRush("shipmentStakes", ##class(HolidayRush.AsOf).Date()), "{}"))
@@ -164,7 +164,7 @@ ClassMethod List() As %DynamicObject
     set out.watch = [].%FromJSON($get(^HolidayRush("watch", ##class(HolidayRush.AsOf).Date()), "[]"))
     // seconds since a visitor's last action (Decide, a rule, Start over) when there was one since the last start over
     do out.%Set("lastActionSecondsAgo", $select($get(^HolidayRush("keeper", "dirty")): ..Now() - $get(^HolidayRush("keeper", "lastAction"), ..Now()), 1: ""), $select($get(^HolidayRush("keeper", "dirty")): "number", 1: "null"))
-    set out.sortRule = "Sorted: due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first, then baskets, then dollars"
+    set out.sortRule = "Sorted: the biggest decision due by "_$zdate(sunday, 11)_" "_(+$piece(day, " "))_" "_$piece(day, " ", 2)_" first (baskets, then dollars), then the rest by last day"
     set kpi = ..#KPI
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.ID, i.uid,"
         _" d.uid AS decision, d.decisionType, d.objectType, d.objectId, d.label, d.baskets, d.basis, %ODBCOUT(d.deadline) AS deadline, d.usd"
@@ -184,7 +184,7 @@ ClassMethod List() As %DynamicObject
         set status = sco.status
         set decided = (mark = "") && (status = "closed") && (sco.resolutionType = "bpl") && (sco.resolutionUser '= "")
         set row = {"decision": (rs.decision), "type": (+rs.decisionType), "object": (rs.objectType), "id": (rs.objectId), "label": (rs.label),
-            "baskets": (+rs.baskets), "usd": (+rs.usd), "basis": (rs.basis), "deadline": (rs.deadline), "group": ($select($zdateh(rs.deadline, 3) <= sunday: "by Sunday", 1: "later")),
+            "baskets": (+rs.baskets), "usd": (+rs.usd), "basis": (rs.basis), "deadline": (rs.deadline), "group": "rest",
             "deadlineToday": ($zdateh(rs.deadline, 3) <= a0), "issue": (rs.uid), "issueStatus": (status),
             "state": ($select(decided: "decided", mark '= "": "deciding", status = "closed": "closed", 1: "open")), "options": []}
         if mark '= "" set row.deciding = {"option": ($list(mark, 1)), "user": ($list(mark, 2)), "seconds": (+$fnumber(..Now() - $list(mark, 3), "", 1))}
@@ -203,7 +203,9 @@ ClassMethod List() As %DynamicObject
             }
         }
         if decided set row.decided = {"option": ($select($isobject(a): a.actionTaken, 1: "")), "user": (sco.resolutionUser), "note": (sco.resolutionNote)}
-        set sorted($select(row.group = "by Sunday": 0, 1: 1), -row.baskets, -row.usd, row.type_" "_rs.decision) = row
+        set n = $get(n) + 1, rows(n) = row, key = row.type_" "_rs.decision, deadline = $zdateh(rs.deadline, 3)
+        if deadline <= sunday set biggest(-row.baskets, -row.usd, key) = n
+        set byDay($select(deadline > a0: deadline, 1: a0), -row.baskets, -row.usd, key) = n
         set out.strip.decisions = out.strip.decisions + 1
         if decided || (mark '= "") {
             set out.strip.made = out.strip.made + 1
@@ -222,23 +224,31 @@ ClassMethod List() As %DynamicObject
         }
         if $isobject(row.analysis) && $isobject(row.analysis.data) set out.strip.tooLateToday.baskets = out.strip.tooLateToday.baskets + row.analysis.data.cantSave
     }
+    // the top row: the first of the decisions due by Sunday by baskets, then dollars
+    set top = "", k1 = $order(biggest(""))
+    if k1 '= "" {
+        set k2 = $order(biggest(k1, "")), k3 = $order(biggest(k1, k2, "")), top = biggest(k1, k2, k3)
+        set rows(top).group = "top"
+        do out.decisions.%Push(rows(top))
+    }
     set k1 = ""
     for {
-        set k1 = $order(sorted(k1))
+        set k1 = $order(byDay(k1))
         quit:(k1 = "")
         set k2 = ""
         for {
-            set k2 = $order(sorted(k1, k2))
+            set k2 = $order(byDay(k1, k2))
             quit:(k2 = "")
             set k3 = ""
             for {
-                set k3 = $order(sorted(k1, k2, k3))
+                set k3 = $order(byDay(k1, k2, k3))
                 quit:(k3 = "")
                 set k4 = ""
                 for {
-                    set k4 = $order(sorted(k1, k2, k3, k4), 1, row)
+                    set k4 = $order(byDay(k1, k2, k3, k4), 1, n)
                     quit:(k4 = "")
-                    do out.decisions.%Push(row)
+                    continue:(n = top)
+                    do out.decisions.%Push(rows(n))
                 }
             }
         }

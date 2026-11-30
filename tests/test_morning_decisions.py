@@ -325,16 +325,24 @@ def run(t):
             (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None and took <= 10,
              sorted(r.get("issue") for r in listed["decisions"])))
 
-    # the list in two groups: due by the Sunday of the screen's week (today and past due included), then later; inside a
-    # group, baskets, then dollars (none for the plan)
+    # the list: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars), then the rest by
+    # their last day (the deadline, or today when it is past), baskets, then dollars (none for the plan)
     a0 = date.fromisoformat(as_of)
     sunday = a0 + timedelta(days=(-a0.weekday()) % 7 + 6)
-    group = {k: "by Sunday" if f["deadline"] <= sunday.isoformat() else "later" for k, f in wanted.items()}
-    order = sorted(wanted, key=lambda k: (group[k] != "by Sunday", -wanted[k]["baskets"], -wanted[k]["usd"], wanted[k]["type"], k))
-    t.check(NAME + "the list: due by the Sunday of the screen's week first, then baskets, then dollars; the rule above the list",
-            (order, [group[k] for k in order],
-             "Sorted: due by {} {} {} first, then baskets, then dollars".format(sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
+    size = lambda k: (-wanted[k]["baskets"], -wanted[k]["usd"], wanted[k]["type"], k)
+    due = sorted((k for k, f in wanted.items() if f["deadline"] <= sunday.isoformat()), key=size)
+    top = due[:1]
+    order = top + sorted((k for k in wanted if k not in top), key=lambda k: (max(wanted[k]["deadline"], a0.isoformat()),) + size(k))
+    t.check(NAME + "the list: the biggest decision due by the Sunday of the screen's week first, then the rest by last day; the rule above the list",
+            (order, ["top" if k in top else "rest" for k in order],
+             "Sorted: the biggest decision due by {} {} {} first (baskets, then dollars), then the rest by last day".format(
+                 sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
             ([r.get("decision") for r in listed["decisions"]], [r.get("group") for r in listed["decisions"]], listed.get("sortRule")))
+    # the order of the decision s210b, on both datasets
+    expected_order = {"2026-12-14": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-expired", "3-boundaryThisWeek", "5-2026-12-17", "3-boundaryLater"],
+             "2026-12-11": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-boundaryThisWeek", "3-expired", "5-2026-12-14", "3-boundaryLater"]}
+    if as_of in expected_order:
+        t.check(NAME + "the list: the order expected for " + as_of, expected_order[as_of], [r.get("decision") for r in listed["decisions"]])
     # type 2, shipments that hold orders, only with a stake (rule P3): the stake of each supplier's cautious delay and of
     # its shipments later than any delivery of the data, against the count of tests/monday_numbers.py
     import monday_numbers

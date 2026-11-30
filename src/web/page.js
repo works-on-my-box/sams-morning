@@ -277,14 +277,14 @@
       el("span", null, "too late for any decision today: ", b(z ? num(z) + " baskets" : "none"))];
   }
 
-  // ---- the list of decisions: due by the Sunday of the screen's week first, then later
+  // ---- the list of decisions: the biggest decision due by the Sunday of the screen's week first, then the rest by
+  // last day (the order and the groups come from the API)
   const KIND = {1: "Order", 2: "Shipments", 3: "Lots", 4: "Late orders", 5: "Damp air"};
   const FIRST_SCREEN = 8;
 
   function list() {
-    const out = [el("p", "sort", S.dec.sortRule || "")];
+    const out = [];
     const decisions = S.dec.decisions || [];
-    const sunday = S.count.week.to;
     let shown = 0, more = null;
     // more than FIRST_SCREEN decisions: the rest folded under one line
     const put = node => {
@@ -294,10 +294,11 @@
       }
       if (more) more.append(node); else out.push(node);
     };
-    for (const [group, title] of [["by Sunday", "Due by " + wdm(sunday)], ["later", "Due after " + wdm(sunday)]]) {
+    for (const [group, title] of [["top", "Biggest this week"], ["rest", "The rest, by last day"]]) {
       const rows = decisions.filter(x => x.group === group);
       if (!rows.length) continue;
-      put(el("h3", "group", title));
+      // the rule of the order next to the first heading
+      put(out.length || more ? el("h3", "group", title) : el("div", "listhead", el("h3", "group", title), el("span", "sort", S.dec.sortRule || "")));
       for (const x of rows) {
         put(row(x));
         shown += 1;
@@ -340,7 +341,7 @@
     }
     if (x.type === 3) return x.label + " \u00b7 " + lotsLine(d.row);
     if (x.type === 5) {
-      return x.label + " \u00b7 goods sensitive to damp air on the shelf: " + lotsLine(d.exposed) + " \u00b7 "
+      return x.label + " \u00b7 sensitive goods on the shelf: " + lotsLine(d.exposed) + " \u00b7 "
         + weatherSource(d.weatherSource, S.count.asOf);
     }
     return x.label + " \u00b7 " + num(x.baskets) + " baskets";
@@ -386,7 +387,7 @@
   function row(x) {
     const st = stateOf(x);
     const today = !!x.deadlineToday;
-    const r = el("details", "row" + (today ? " today" : "") + (st.state !== "open" ? " " + st.state : ""));
+    const r = el("details", "row" + (x.group === "top" ? " biggest" : "") + (today ? " today" : "") + (st.state !== "open" ? " " + st.state : ""));
     r.dataset.decision = x.decision;
     r.dataset.state = st.state;
     r.open = S.open.has(x.decision);

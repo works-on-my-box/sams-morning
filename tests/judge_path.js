@@ -1,0 +1,134 @@
+// The five steps of a judge on Sam's page, in a browser without a window (not part of ./test.sh: it needs a browser).
+// Run against the app (./setup.sh first):  node tests/judge_path.js [page URL] [folder for screenshots]
+// Needs Node and Playwright: npm install playwright && npx playwright install chromium
+// (or playwright-core with a Chromium of its version already installed). One "ok" or "FAIL" line per check, the time
+// of each step, a screenshot after each step (1366x768); at the end Start over brings the page back to where it was.
+// Exit code 0 only when every check is ok.
+"use strict";
+const path = require("path");
+const fs = require("fs");
+let pw;
+try { pw = require("playwright"); } catch (e) { pw = require("playwright-core"); }
+
+const URL = process.argv[2] || "http://localhost:52773/holidayrush/";
+const OUT = process.argv[3] || ".";
+let ok = 0, failed = 0;
+function check(name, expected, got) {
+  const pass = JSON.stringify(expected) === JSON.stringify(got);
+  if (pass) ok += 1; else failed += 1;
+  console.log(pass ? "ok: " + name : "FAIL: " + name + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(got));
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
+  const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  // the Monday sheet opens as a PDF in a new tab: the size and type of the file the page made are kept for the check
+  await context.addInitScript(() => {
+    const make = URL.createObjectURL;
+    URL.createObjectURL = blob => { window.sheetPdf = { size: blob.size, type: blob.type }; return make(blob); };
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+  const top = () => page.locator("#list .row").first();
+  const times = {};
+  const shot = name => page.screenshot({ path: path.join(OUT, name + ".png") });
+
+  // 1. Open the page: three tiers, each number with Friday's value next to it (on Monday)
+  let t0 = Date.now();
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await page.waitForSelector("#list .row");
+  times.open = (Date.now() - t0) / 1000;
+  const tiers = await page.evaluate(() => [...document.querySelectorAll("#tiers .tier")].map(t => ({
+    title: t.querySelector("h2").firstChild.textContent, source: t.querySelector(".src").textContent, friday: t.querySelectorAll(".fri").length })));
+  const monday = await page.evaluate(() => !document.querySelector("#day .tag"));
+  check("1. three tiers with their sources", [["This week — store orders", "open orders"], ["Next weeks — plan", "plan"], ["Stock", "stock"]],
+    tiers.map(t => [t.title, t.source]));
+  check("1. Friday's value next to the numbers of each tier" + (monday ? "" : " (the snapshot: none, its numbers are Friday's)"),
+    true, tiers.every(t => monday ? t.friday > 0 : t.friday === 0));
+  check("1. the top decision: Order Dark Chocolate Santas", true, /^Order Dark Chocolate Santas \(PART008\)/.test(await top().locator(".title").textContent()));
+  await shot("step-1-open");
+
+  // 2. Open the top decision: why, the chain order - item - supplier - delay, the options with their effects
+  t0 = Date.now();
+  await top().locator("summary").click();
+  times.openTop = (Date.now() - t0) / 1000;
+  const body = await top().evaluate(r => ({ why: r.querySelector(".why").textContent, options: [...r.querySelectorAll(".opt")].map(o => ({
+    name: o.querySelector("b").textContent, facts: o.querySelector(".facts").textContent, recommended: o.classList.contains("recommended") })),
+    wait: r.querySelectorAll(".wait .c").length }));
+  check("2. why: the KPI and the chain plan -> item -> supplier with its delay", true, /^KPI MorningDecisions:/.test(body.why) && /Chain: .+ -> PART008 -> .+delay/.test(body.why));
+  check("2. three options, one recommended, each with its effect", [3, 1, true],
+    [body.options.length, body.options.filter(o => o.recommended).length, body.options.every(o => /closes|free until/.test(o.facts))]);
+  check("2. waiting: the baskets lost by order day, seven cells", 7, body.wait);
+  await shot("step-2-top-decision");
+
+  // 3. Decide: the row and the strip change at once; SCO's confirmation comes into the row; Issue in SCO is closed by sam
+  const stripBefore = await page.textContent("#strip");
+  t0 = Date.now();
+  const decide = await top().evaluate(r => new Promise(resolve => {
+    const start = performance.now();
+    r.querySelector(".opt.recommended .decide").click();
+    const row = () => document.querySelector(`#list .row[data-decision="${r.dataset.decision}"]`);
+    const response = { ms: Math.round(performance.now() - start), state: row().dataset.state };
+    const obs = new MutationObserver(() => {
+      const s = row() && row().querySelector(".sub.decided");
+      if (s) { obs.disconnect(); resolve({ response, confirmMs: Math.round(performance.now() - start), confirm: s.textContent }); }
+    });
+    obs.observe(document.getElementById("list"), { childList: true, subtree: true });
+    setTimeout(() => { obs.disconnect(); resolve({ response, confirmMs: null }); }, 15000);
+  }));
+  times.decide = (Date.now() - t0) / 1000;
+  const stripAfter = await page.textContent("#strip");
+  check("3. Decide: the row is deciding at once (under 0.3 s)", ["deciding", true], [decide.response.state, decide.response.ms < 300]);
+  check("3. SCO's confirmation in the row within 8 s", ["Closed in SCO · resolution user sam", true], [decide.confirm, decide.confirmMs !== null && decide.confirmMs <= 8000]);
+  const without = s => Number((s.match(/without a decision: ([\d,]+)/) || [0, "-1"])[1].replace(/,/g, ""));
+  check("3. baskets without a decision fall", true, without(stripAfter) < without(stripBefore));
+  t0 = Date.now();
+  await top().locator(".links a").click();
+  await top().locator("pre.sco").filter({ hasText: '"status"' }).waitFor({ timeout: 10000 });
+  times.issueInSco = (Date.now() - t0) / 1000;
+  const sco = JSON.parse(await top().locator("pre.sco").textContent());
+  check("3. Issue in SCO: closed, resolution user sam, the options of the analysis", ["closed", "sam", 3],
+    [sco.status, sco.resolutionUser, ((sco.latestAnalysis || {}).scenarios || []).length]);
+  await shot("step-3-decided");
+
+  // 4. CrunchCo rules: customer first -> cheapest; the recommended option changes at once
+  await page.click("#tabRules");
+  const recommended = () => top().evaluate(r => r.querySelector(".opt.recommended b").textContent);
+  const before = await recommended();
+  t0 = Date.now();
+  await page.locator(".sw", { hasText: "cheapest" }).click();
+  const after = await recommended();
+  times.priority = (Date.now() - t0) / 1000;
+  const caption = await top().evaluate(r => r.querySelector(".rec").textContent);
+  check("4. cheapest: another option recommended at once, from the SCO issue analysis", [true, "Recommended under 'cheapest' · from the SCO issue analysis"],
+    [before !== after, caption]);
+  await shot("step-4-rules-cheapest");
+  await page.click("#tabToday");
+
+  // 5. Monday sheet (PDF)
+  t0 = Date.now();
+  const [tab] = await Promise.all([context.waitForEvent("page"), page.click("text=Monday sheet (PDF)")]);
+  await page.waitForFunction(() => window.sheetPdf, null, { timeout: 60000 });
+  times.pdf = (Date.now() - t0) / 1000;
+  const pdf = await page.evaluate(() => window.sheetPdf);
+  check("5. Monday sheet: a PDF opens in a new tab", ["application/pdf", true, true], [pdf.type, pdf.size > 1000, !!tab]);
+  await tab.close().catch(() => {});
+  await shot("step-5-monday-sheet");
+
+  // Start over: back to where the page was
+  t0 = Date.now();
+  await page.click("#startOverButton");
+  await page.waitForFunction(() => { const r = document.querySelector("#list .row");
+    return r && r.dataset.state === "open" && document.getElementById("startOverLine").hidden; }, null, { timeout: 30000 });
+  times.startOver = (Date.now() - t0) / 1000;
+  check("Start over: the strip and the rule as they were", [stripBefore, "customer first"],
+    [await page.textContent("#strip"), await page.evaluate(() => document.querySelector(".sw.on").textContent)]);
+  await shot("step-6-started-over");
+  check("no error in the page", [], errors);
+  console.log("times, s: " + JSON.stringify(times));
+  console.log(ok + " ok, " + failed + " failed");
+  await browser.close();
+  process.exit(failed === 0 && ok > 0 ? 0 : 1);
+})().catch(e => { console.error("FAIL: " + e.message); process.exit(1); });

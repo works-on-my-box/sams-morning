@@ -12,8 +12,8 @@ On top of the count:
   past due), the plan (baskets that cannot be made, the day the item runs out), stock lots (will not ship before
   their ship-by day, already past it, expired);
 - the decisions of types 1-4 (type 5, damp weather, comes from the forecast, not from these files), in the
-  order of the screen: first what is due by the Sunday of the screen's week (today and past due included), then
-  what is due later; inside each group the baskets of the finding first, then dollars; the deadline is on every row;
+  order of the screen: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars),
+  then the rest by their last day (the deadline, or today when it is past), baskets, then dollars;
 - for "order now": three options, each with units, dollars, arrival, baskets it saves, baskets still short in
   the window this order controls, baskets no order of today can save.
 
@@ -346,9 +346,18 @@ def brief(x):
             "firstPlanDay": day_str(x["firstPlanDay"]) if x["firstPlanDay"] is not None else None}
 
 
-def deadline_group(deadline, a0):
-    """Two groups of the list: due by the Sunday of the screen's week (today and past due included), and later."""
-    return "by Sunday" if deadline <= week_of(a0)[1] else "later"
+def order_decisions(out, a0):
+    """The order of the list: the biggest decision due by the Sunday of the screen's week (baskets, then dollars) first,
+    group "top"; then the rest, group "rest", by their last day (the deadline, or today when it is past), baskets,
+    then dollars."""
+    sunday = week_of(a0)[1]
+    size = lambda d: (-round(d["baskets"]), -round(d["usd"], 2), d["type"], d["object"])
+    due = sorted((d for d in out if d["deadline"] <= sunday), key=size)
+    top = due[0] if due else None
+    rest = sorted((d for d in out if d is not top), key=lambda d: (max(d["deadline"], a0),) + size(d))
+    for d in out:
+        d["group"] = "top" if d is top else "rest"
+    return ([top] if top else []) + rest
 
 
 def decisions(rows, res, rules):
@@ -421,11 +430,9 @@ def decisions(rows, res, rules):
         out.append({"type": 4, "object": "orders past due", "deadline": a0, "baskets": g["baskets"], "usd": g["usd"],
                     "orders": g["orders"], "stores": g["stores"], "notStarted": g["notStarted"]["orders"],
                     "partlyShipped": g["partlyShipped"]["orders"]})
-    rank = {"by Sunday": 0, "later": 1}
     for d in out:
-        d["group"] = deadline_group(d["deadline"], a0)
         d["deadlineToday"] = d["deadline"] <= a0
-    out.sort(key=lambda d: (rank[d["group"]], -round(d["baskets"]), -round(d["usd"], 2), d["type"], d["object"]))
+    out = order_decisions(out, a0)
     return out, watch, type2
 
 
@@ -548,7 +555,7 @@ def screen(rows, as_of, rules=None):
         top.append(row)
     sun = date.fromordinal(sunday)
     return {"asOf": as_of, "rules": rules, "suppliers": res["suppliers"], "tier1": tier1, "tier2": tier2, "tier3": tier3,
-            "strip": strip, "sortRule": "Sorted: due by {:%a} {} {:%b} first, then baskets, then dollars".format(sun, sun.day, sun),
+            "strip": strip, "sortRule": "Sorted: the biggest decision due by {:%a} {} {:%b} first (baskets, then dollars), then the rest by last day".format(sun, sun.day, sun),
             "decisions": [{k: (day_str(v) if k == "deadline" else round(v, 2) if isinstance(v, float) else v)
                                            for k, v in d.items() if k != "detail"} for d in found],
             "firstFive": top, "watch": watch, "type2": type2,

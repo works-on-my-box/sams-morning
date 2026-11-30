@@ -37,6 +37,7 @@ main,.rules{padding:8px 20px 24px}
 .tier h2 .sub{font-weight:400;color:var(--muted);font-size:12px}
 .src{margin-left:auto;font-size:11px;font-weight:600;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:0 7px}
 .fri{display:block;color:var(--fri);font-size:11px}
+.big .fri,.comp .fri{display:inline;margin-left:8px}
 .note{color:var(--muted);font-size:12px;margin:6px 0 0}
 .chain{display:flex;align-items:stretch;gap:4px;margin-top:6px;flex-wrap:wrap}
 .cell{flex:1 1 0;min-width:64px}
@@ -49,7 +50,7 @@ main,.rules{padding:8px 20px 24px}
 .big b{font-size:20px}
 .comp{margin-top:4px}
 .flag{display:inline-block;font-size:11px;font-weight:600;color:var(--muted);background:#eef0f3;border-radius:4px;padding:0 6px;margin-left:4px}
-.srow{margin-top:5px}
+.srow{margin-top:3px}
 .srow .lbl{color:var(--muted);font-size:12px;display:block}
 .srow .val{font-weight:600}
 
@@ -60,18 +61,20 @@ main,.rules{padding:8px 20px 24px}
 
 /* the list of decisions */
 .list{margin-top:8px}
-.sort{color:var(--muted);font-size:12px;margin:0 0 4px}
-.group{font-size:13px;margin:8px 0 4px;color:var(--ink)}
-.row{background:var(--card);border-radius:8px;margin-bottom:6px;box-shadow:0 1px 2px rgba(0,0,0,.1);border-left:4px solid transparent}
+.sort{color:var(--muted);font-size:12px}
+.listhead{display:flex;align-items:baseline;gap:4px 14px;flex-wrap:wrap}
+.group{font-size:13px;margin:6px 0 3px;color:var(--ink)}
+.row{background:var(--card);border-radius:8px;margin-bottom:5px;box-shadow:0 1px 2px rgba(0,0,0,.1);border-left:4px solid transparent}
 .row.today{border-left-color:var(--today)}
-.row summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:8px 12px}
+.row.biggest{border-left-color:var(--accent);background:#f5f8ff}
+.row summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;padding:4px 12px}
 .row summary::-webkit-details-marker{display:none}
 .row summary::before{content:"\25b8";color:var(--muted);font-size:12px}
 .row[open] summary::before{content:"\25be"}
 .kind{flex:0 0 96px;white-space:nowrap;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;color:var(--muted)}
 .what{flex:1 1 auto;font-weight:600}
 .what .title,.what .line{display:block}
-.what .line{font-weight:400;font-size:13px;color:var(--muted);margin-top:1px}
+.what .line{font-weight:400;font-size:12px;line-height:1.3;color:var(--muted)}
 .what .rec1{color:var(--ok)}
 .what .decidedLine{color:var(--ink);font-weight:600}
 .what .sub.deciding{color:#9a6700}
