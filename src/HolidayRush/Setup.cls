@@ -122,7 +122,8 @@ ClassMethod CreateSam(password As %String)
     }
     // the SCO KPI API and IRIS BI keep their query cache in the SC database: both application roles write there
     set roles(1) = $lb("HolidayRushSam", "Sam: opens the Holiday Rush API and decides on his page; reads the tables it needs (SQL SELECT)", "HolidayRush_App:U,HolidayRush_Decide:U")
-    set roles(2) = $lb("HolidayRushAPI", "Application role of /api/holidayrush for Sam", "%DB_SC:RW,%DB_IRISTEMP:RW")
+    // %DeepSee_Portal: the right to view IRIS BI dashboards, which the PDF of a dashboard (GET /bi/pdf) asks for
+    set roles(2) = $lb("HolidayRushAPI", "Application role of /api/holidayrush for Sam", "%DB_SC:RW,%DB_IRISTEMP:RW,%DeepSee_Portal:U")
     set roles(3) = $lb("HolidayRushBI", "Application role of /csp/holidayrush for Sam: views IRIS BI dashboards", "%DeepSee_Portal:U,%DB_SC:RW,%DB_IRISTEMP:RW")
     for i = 1:1:3 {
         set role = roles(i)

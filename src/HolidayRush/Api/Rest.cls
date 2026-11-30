@@ -12,6 +12,8 @@
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now: a saved forecast as its source, or one live
 /// run (needs the resource HolidayRush_Run, not Sam's).
+/// GET /bi/pdf?dashboard=Holiday Rush/Warehouse — PDF of any IRIS BI dashboard with its values now (HolidayRush.BI.Pdf),
+/// for a user who may view the dashboard in IRIS BI. Errors: 400 not a dashboard name or no such dashboard, 403.
 /// GET /lots/next?item=PART003[&amp;asOf=2026-12-11][&amp;minDays=21][&amp;location=LOC-WARE-001]
 /// returns the in-stock lot (quantity above 0) of the item that expires next: lots that expire before
 /// <var>asOf</var> (expired) or before <var>asOf</var> + <var>minDays</var> days, 00:00 (too soon to ship)
@@ -41,6 +43,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
 <Route Url="/morning/full-reset" Method="POST" Call="MorningFullReset"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
+<Route Url="/bi/pdf" Method="GET" Call="BIPdf"/>
 </Routes>
 }
 
@@ -282,6 +285,17 @@ ClassMethod MorningRefresh() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Refresh needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
     quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).Refresh())
+}
+
+/// GET /bi/pdf?dashboard=Folder/Name — the PDF of an IRIS BI dashboard (HolidayRush.BI.Pdf).
+ClassMethod BIPdf() As %Status
+{
+    set answer = ##class(HolidayRush.BI.Pdf).Pdf($get(%request.Data("dashboard", 1)))
+    if answer.%Get(0) '= 200 quit ..Reply(answer.%Get(0), answer.%Get(1))
+    set %response.ContentType = "application/pdf", %response.CharSet = ""
+    do %response.SetHeader("Content-Disposition", "inline; filename=""dashboard.pdf""")
+    write answer.%Get(1)
+    quit $$$OK
 }
 
 /// Exact percentage of a percentage KPI value (SCO rounds its "value" up): 100 * rawValue / baseValue.
