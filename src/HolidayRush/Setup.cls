@@ -3,7 +3,8 @@
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
 /// KPI definitions, creates Sam's user and the web applications of his page, the API and IRIS BI, adds the humidity
 /// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the
-/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
+/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with the data
+/// and src/ (the Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml).
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
@@ -18,6 +19,8 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     set dataset = $system.Util.GetEnviron("DATASET")
     if '$listfind($lb("", "monday", "snapshot"), dataset) write "DATASET must be monday or snapshot, not ", dataset, ! do $system.Process.Terminate(, 1)
     set ^HolidayRush("dataset") = $select(dataset = "snapshot": "snapshot", 1: "monday")
+    // the folder of the page files and the saved forecasts after setup (DemoLogin, HolidayRush.Humidity.Feed)
+    set ^HolidayRush("root") = root
     set ^HolidayRush("asOf") = $parameter("HolidayRush.AsOf", $select(dataset = "snapshot": "SNAPSHOTDATE", 1: "MONDAYDATE"))
     // Friday's numbers next to Monday's on Sam's page: the contest snapshot is loaded and counted first
     kill ^HolidayRush("snapshot"), ^HolidayRush("snapshotIds"), ^HolidayRush("snapshotPastDue"), ^HolidayRush("weekend")
@@ -194,7 +197,7 @@ ClassMethod CreatePageApp(dir As %String)
 
 /// Demo login of the page: on, the page signs in as Sam by itself (config.js carries his password);
 /// off, the page starts with a login form. do ##class(HolidayRush.Setup).DemoLogin(0)
-ClassMethod DemoLogin(on As %Boolean = 1, password As %String = {..#SAMPASSWORD}, dir As %String = "/opt/holidayrush/src/web/")
+ClassMethod DemoLogin(on As %Boolean = 1, password As %String = {..#SAMPASSWORD}, dir As %String = {$get(^HolidayRush("root"), "/opt/holidayrush")_"/src/web/"})
 {
     set login = $select(on: {"user": "sam", "password": (password)}, 1: "")
     set file = ##class(%Stream.FileCharacter).%New()
