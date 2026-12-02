@@ -36,14 +36,10 @@ services:
         source: ./tools/weather_server.py
         target: /weather/tools/weather_server.py
         read_only: true
-        bind:
-          selinux: z
       - type: bind
         source: ./data/weather
         target: /weather/data/weather
         read_only: true
-        bind:
-          selinux: z
 
   webgateway:
     image: containers.intersystems.com/intersystems/webgateway:2026.1
@@ -61,6 +57,3 @@ services:
       - type: bind
         source: ./webgateway
         target: /webgateway-shared
-        # SELinux hosts: the files of the clone are labelled for the containers (ignored elsewhere)
-        bind:
-          selinux: z

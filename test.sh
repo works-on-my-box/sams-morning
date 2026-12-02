@@ -10,4 +10,4 @@ cd "$(dirname "$0")"
 command -v docker >/dev/null || { echo "Docker is required."; exit 1; }
 # the service weather: its state and the ports it has on the host (none), checked in tests/test_task3_humidity.py
 weather=$(docker compose ps weather --format '{{.State}}{{range .Publishers}}{{if .PublishedPort}} {{.URL}}:{{.PublishedPort}}{{end}}{{end}}' 2>/dev/null || true)
-exec docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 -e SAM_PASSWORD -e WEATHER_ON_HOST="$weather" -v "$PWD:/app:ro,z" --entrypoint python3 sco /app/tests/run.py "$@"
+exec docker compose run --rm --no-deps -T -e PYTHONDONTWRITEBYTECODE=1 -e SAM_PASSWORD -e WEATHER_ON_HOST="$weather" -v "$PWD:/app:ro" --entrypoint python3 sco /app/tests/run.py "$@"
