@@ -22,6 +22,8 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     // no data in root yet (the IPM install): fetched and checked as in the Docker build, a file of source (dataset/ of
     // the folder the package is loaded from) with the right SHA-256 used as it is
     if '##class(%File).DirectoryExists(root_"/dataset-monday") {
+        // on a line of its own after the phase line of IPM
+        write:$x !
         set failed = ..FetchData(root, source)
         if failed '= "" write failed, ! quit $$$ERROR($$$GeneralError, failed)
     }
