@@ -3,7 +3,10 @@ on the day of the screen (asOf, 07:00 at the warehouse), the KPI WarehouseDampHo
 more, and the SCO KPI issue step keeps exactly one open issue for each very damp day of the warehouse. The expected
 numbers come from data/weather/open-meteo-sample.json, moved to asOf the same way. The dry forecast
 (data/weather/open-meteo-dry.json) is the output of tools/dry_weather.py. The live Open-Meteo run is tried once; without
-network it is reported as skipped, not as a failure. The run ends with the forecast of the dataset as the source."""
+network it is reported as skipped, not as a failure. The run ends with the forecast of the dataset as the source.
+With a WeatherUrl on the service (./setup.sh: the service weather of docker-compose.yml) the source is asked over HTTP
+outside IRIS: the last run of the service asked it, the replays ask the service weather, and the service weather has
+no port on the host (WEATHER_ON_HOST, set by ./test.sh); without it (the IPM install) the saved files are read."""
 import datetime
 import json
 import os
@@ -72,6 +75,14 @@ def run(t):
 
     status, body, expected = run_sample(t)
     t.check("task 3: sample run answers without an error", (200, False), (status, str(body.get("result", "failed")).startswith("failed")))
+    url = body.get("weatherUrl", "") if isinstance(body, dict) else ""
+    if url:
+        last = body.get("service", {}).get("lastRun", {})
+        t.check("task 3: the last run of the service asked its WeatherUrl {} over HTTP".format(url), (True, True),
+                (str(last.get("source", "")).startswith("http"), "readings from" in str(last.get("result", ""))))
+        t.check("task 3: replay sample asks the service weather over HTTP", "http://weather:8080/sample/v1/forecast", body.get("source"))
+        if "WEATHER_ON_HOST" in os.environ:
+            t.check("task 3: the service weather runs with no port on the host", "running", os.environ["WEATHER_ON_HOST"])
     t.check("task 3: KPI {} = forecast hours at {}%+ in the sample replayed on asOf, 07:00".format(KPI, THRESHOLD),
             sum(expected.values()), t.get("/api/SC/scbi/v1/kpi/values/" + KPI)["values"][0]["value"])
     by_day = t.get("/api/SC/scbi/v1/kpi/values/{}?expandDimension=day".format(KPI))["values"]
@@ -119,4 +130,5 @@ def run(t):
     # back to the forecast of the dataset
     status, body = t.call(RUN + "?replay=dataset", method="POST")
     t.check("task 3: the forecast of the dataset is the source again", (200, True),
-            (status, str(body.get("source", "")).endswith("open-meteo-sample.json") if isinstance(body, dict) else None))
+            (status, (body.get("source") == url if url else str(body.get("source", "")).endswith("open-meteo-sample.json"))
+             if isinstance(body, dict) else None))

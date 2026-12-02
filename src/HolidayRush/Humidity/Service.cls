@@ -7,15 +7,28 @@ Parameter ADAPTER = "Ens.InboundAdapter";
 
 Property LocationId As %String [ InitialExpression = "LOC-WARE-001" ];
 
-Parameter SETTINGS = "LocationId:Basic";
+/// The weather source the feed asks over HTTP, an Open-Meteo forecast address: http://weather:8080/v1/forecast (the
+/// service weather of docker-compose.yml, the default of ./setup.sh) or https://api.open-meteo.com/v1/forecast. Empty:
+/// the saved Open-Meteo answer of the app's files (HolidayRush.Humidity.Feed).
+Property WeatherUrl As %String(MAXLEN = 500);
+
+Parameter SETTINGS = "LocationId:Basic,WeatherUrl:Basic";
 
 Method OnProcessInput(pInput As %RegisteredObject, Output pOutput As %RegisteredObject) As %Status
 {
+    // not during the Docker build (iris.script): the service weather is not running yet, the setup reads the file
+    quit:$get(^HolidayRush("imageBuild")) $$$OK
+    set source = ""
     try {
-        $$$LOGINFO(##class(HolidayRush.Humidity.Feed).Run(..LocationId))
+        set source = ##class(HolidayRush.Humidity.Feed).Source(..WeatherUrl)
+        set result = ##class(HolidayRush.Humidity.Feed).Run(..LocationId, 0, source)
     } catch ex {
-        $$$LOGERROR("Humidity feed failed: "_ex.DisplayString())
+        set result = "failed: "_ex.DisplayString()
     }
+    // the last run of the service: time (UTC), source and result (POST /api/holidayrush/humidity/run shows it)
+    set ^HolidayRush("weatherService") = $lb($zdatetime($ztimestamp, 3), source, result)
+    if $extract(result, 1, 7) = "failed:" $$$LOGERROR("Humidity feed "_result) quit $$$OK
+    $$$LOGINFO(result)
     quit $$$OK
 }
 

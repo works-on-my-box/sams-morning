@@ -101,20 +101,21 @@ ClassMethod NextLot() As %Status
     quit ..Reply(200, answer)
 }
 
-/// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now. With replay, the saved forecast it names
-/// (a sample storm, the same days dry, or the forecast of the dataset) becomes the feed's source and is replayed on the
-/// day of the screen, and Sam's decisions are counted again (the damp-air row comes and goes with it); 409 while Sam's
-/// page starts over. Without replay, one run of the live Open-Meteo forecast: the source stays, the decisions are not
-/// counted again, and the hourly service replays the source. Returns the result, the open humidity issues (one per
-/// very damp forecast day, raised by the SCO KPI issue step) and the state of the feed's host in the SCO production.
+/// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now. With replay, the forecast it names (a sample
+/// storm, the same days dry, or the forecast of the dataset) becomes the feed's source, asked over HTTP when the service
+/// has a WeatherUrl (the service weather of docker-compose.yml: /sample/v1/forecast, /dry/v1/forecast, the WeatherUrl
+/// itself), else read from the saved answer files, for the days of the screen; Sam's decisions are counted again (the
+/// damp-air row comes and goes with it); 409 while Sam's page starts over. Without replay, one run of the live
+/// Open-Meteo forecast of today: the source stays, the decisions are not counted again, and the hourly service asks the
+/// source again. Returns the result, the source, the WeatherUrl, the open humidity issues (one per very damp forecast
+/// day, raised by the SCO KPI issue step) and the state and last run of the feed's host in the SCO production.
 ClassMethod RunHumidity() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Running the humidity feed needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
     set replay = $get(%request.Data("replay", 1))
     if (replay '= "") && '$listfind($lb("sample", "dry", "dataset"), replay) quit ..Reply(400, {"reason": "badRequest", "error": "replay is sample, dry or dataset"})
     if (replay '= "") && (##class(HolidayRush.Morning.Keeper).State() = "resetting") quit ..Reply(409, {"error": "Sam's page is starting over", "state": "resetting"})
-    set sample = ##class(HolidayRush.Humidity.Feed).#SAMPLEFILE, dry = ##class(HolidayRush.Humidity.Feed).#DRYFILE
-    if replay '= "" set ^HolidayRush("weatherFile") = $case(replay, "sample": sample, "dry": dry, : $get(^HolidayRush("weatherDataset"), sample))
+    if replay '= "" set ^HolidayRush("weatherReplay") = $case(replay, "dataset": "", : replay)
     try {
         set result = ##class(HolidayRush.Humidity.Feed).Run(, replay = "")
     } catch ex {
@@ -134,7 +135,9 @@ ClassMethod RunHumidity() As %Status
     while stats.Next() {
         if stats.Get("Name") = host set service.status = stats.Get("Status"), service.lastActivityUtc = stats.Get("LastActivity")
     }
-    set out = {"result": (result), "source": ($get(^HolidayRush("weatherFile"))), "openHumidityIssues": (issues), "service": (service)}
+    set last = $get(^HolidayRush("weatherService"))
+    if last '= "" set service.lastRun = {"timeUtc": ($list(last, 1)), "source": ($list(last, 2)), "result": ($list(last, 3))}
+    set out = {"result": (result), "source": ($get(^HolidayRush("weatherFile"))), "weatherUrl": (##class(HolidayRush.Humidity.Feed).Url()), "openHumidityIssues": (issues), "service": (service)}
     if replay '= "" set out.decisions = ##class(HolidayRush.Morning.Decisions).Refresh()
     quit ..Reply(200, out)
 }

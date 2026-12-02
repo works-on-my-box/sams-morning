@@ -294,12 +294,13 @@ ClassMethod CreateModel(dir As %String)
     }
 }
 
-/// The forecast of the dataset: the saved Open-Meteo answer <var>file</var> is the humidity feed's source (replayed on
-/// the day of the screen), loaded once before the decisions open; the hourly service replays it.
+/// The forecast of the dataset: the saved Open-Meteo answer <var>file</var>, loaded once before the decisions open,
+/// read from the file itself (during the Docker build the service weather is not running). After it the hourly service
+/// asks its WeatherUrl (AddHumidityService); without that setting it replays the file.
 ClassMethod Weather(file As %String)
 {
-    set ^HolidayRush("weatherDataset") = file, ^HolidayRush("weatherFile") = file
-    write "Humidity feed (", file, "): ", ##class(HolidayRush.Humidity.Feed).Run(), !
+    set ^HolidayRush("weatherDataset") = file, ^HolidayRush("weatherReplay") = ""
+    write "Humidity feed (", file, "): ", ##class(HolidayRush.Humidity.Feed).Run(, 0, file), !
 }
 
 /// Takes the app's hosts out of the SCO production: the humidity feed, the analysis of Sam's decisions, its workflow
@@ -321,7 +322,8 @@ ClassMethod RemoveHosts() As %Status
     quit sc
 }
 
-/// Adds the humidity feed to the running SCO production (it fetches on start, then hourly).
+/// Adds the humidity feed to the running SCO production (it fetches on start, then hourly), with the setting WeatherUrl
+/// from the environment variable WEATHER_URL (docker-compose.yml: the service weather; none: the saved answer files).
 ClassMethod AddHumidityService(callInterval As %Integer = 3600)
 {
     set name = "HolidayRush.Humidity.Service"
@@ -334,11 +336,17 @@ ClassMethod AddHumidityService(callInterval As %Integer = 3600)
     set setting = ##class(Ens.Config.Setting).%New()
     set setting.Name = "CallInterval", setting.Value = callInterval, setting.Target = "Adapter"
     do item.Settings.Insert(setting)
+    set url = $system.Util.GetEnviron("WEATHER_URL")
+    if url '= "" {
+        set setting = ##class(Ens.Config.Setting).%New()
+        set setting.Name = "WeatherUrl", setting.Value = url, setting.Target = "Host"
+        do item.Settings.Insert(setting)
+    }
     do prod.Items.Insert(item)
     set sc = prod.%Save()
     if $$$ISOK(sc) set sc = prod.SaveToClass()
     if $$$ISOK(sc) set sc = ##class(Ens.Director).UpdateProduction()
-    write "Production host ", name, ": ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
+    write "Production host ", name, $select(url '= "": " (weather from "_url_")", 1: " (weather from the saved answer files)"), ": ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
 }
 
 /// Web application of the API: /api/holidayrush (password login, like the SCO APIs). Users need the resource

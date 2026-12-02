@@ -22,6 +22,9 @@ COPY --chown=irisowner:irisowner iris.script /tmp/iris.script
 ARG DEMO_LOGIN=1
 # the dataset loaded: monday (Monday 14 Dec, dataset-monday/) or snapshot (the contest snapshot of Friday 11 Dec, dataset/)
 ARG DATASET=monday
+# the weather source of the humidity service, an Open-Meteo forecast address (docker-compose.yml: the service weather);
+# empty: the saved Open-Meteo answer of data/weather/
+ARG WEATHER_URL=
 
 # compile the app into the SC namespace, load the data, build the cubes, deploy KPIs, Sam's user, the web apps and the humidity feed
 RUN iris start IRIS \

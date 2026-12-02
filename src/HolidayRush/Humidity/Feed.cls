@@ -2,10 +2,13 @@
 /// model (objects HumidityReading and HumidityDay), rebuilds the humidity cubes and runs the SCO KPI issue step
 /// for the WarehouseDampHours KPI: SCO raises one issue for each very damp forecast day of the location and
 /// closes the issue of a day that is no longer damp. The feed then writes the day's numbers into the issue.
-/// Weather source: a saved Open-Meteo answer, the forecast of the dataset (^HolidayRush("weatherFile"), set by
-/// HolidayRush.Setup), replayed on the day of the screen: its "now" is asOf 07:00 at the warehouse, and the readings
-/// are marked "saved" when the file is of that day, "sample" when it is moved to it. A live Open-Meteo forecast
-/// (no key; https://open-meteo.com, CC BY 4.0) is one run: Run(, 1); the hourly service replays the file again.
+/// Weather source (Source): the setting WeatherUrl of the service HolidayRush.Humidity.Service, an Open-Meteo forecast
+/// address outside IRIS asked over HTTP for the days of the screen (docker-compose.yml: the service weather,
+/// tools/weather_server.py, which answers with a saved Open-Meteo answer moved to those days; or Open-Meteo itself).
+/// Without the setting (the IPM install), a saved Open-Meteo answer file, the forecast of the dataset set by
+/// HolidayRush.Setup, moved to the day of the screen here. Either way "now" is asOf 07:00 at the warehouse, and the
+/// readings are marked "saved" when the answer is of that day, "sample" when it is moved to it, "open-meteo" when it is
+/// a live forecast. A live Open-Meteo forecast of today is also one run: Run(, 1); the hourly service asks its source again.
 /// Usage: write ##class(HolidayRush.Humidity.Feed).Run()
 Class HolidayRush.Humidity.Feed
 {
@@ -26,12 +29,18 @@ Parameter SAMPLEFILE As COSEXPRESSION = "$get(^HolidayRush(""root""), ""/opt/hol
 
 Parameter DRYFILE As COSEXPRESSION = "$get(^HolidayRush(""root""), ""/opt/holidayrush"")_""/data/weather/open-meteo-dry.json""";
 
-ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0) As %String
+/// The service weather of docker-compose.yml: the saved forecasts sample and dry at /sample/v1/forecast and /dry/v1/forecast.
+Parameter SAVEDURL = "http://weather:8080";
+
+/// One run of the feed from <var>source</var> (a saved answer file or an Open-Meteo forecast address; default: Source()),
+/// or of the live Open-Meteo forecast of today; the source of the run is kept in ^HolidayRush("weatherFile").
+ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0, source As %String = "") As %String
 {
     set coords = ""
     &sql(SELECT coordinates INTO :coords FROM SC_Data.Location WHERE uid = :locationId)
     if SQLCODE '= 0 quit "location "_locationId_" not found"
-    set loaded = ..Fetch(locationId, coords, $select(live: "", 1: $get(^HolidayRush("weatherFile"))), ..#THRESHOLD, ##class(HolidayRush.AsOf).Date(), ..#REPLAYHOUR)
+    if 'live set:source="" source = ..Source() set ^HolidayRush("weatherFile") = source
+    set loaded = ..Fetch(locationId, coords, $select(live: "", 1: source), ..#THRESHOLD, ##class(HolidayRush.AsOf).Date(), ..#REPLAYHOUR)
     for cube = "HumidityCube", "HumidityDayCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         if $$$ISERR(sc) quit
@@ -40,14 +49,55 @@ ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0) As 
     quit loaded_"; "_..Evaluate(locationId)
 }
 
+/// The source of the feed now: the forecast of the dataset, or the saved forecast the switch ^HolidayRush("weatherReplay")
+/// names ("sample" or "dry", POST /api/holidayrush/humidity/run?replay=...). With <var>url</var> (the setting WeatherUrl
+/// of the service) it is asked over HTTP: the forecast of the dataset at url, the saved ones at the service weather;
+/// without it, the saved answer files of the app.
+ClassMethod Source(url As %String = {..Url()}) As %String
+{
+    set replay = $get(^HolidayRush("weatherReplay"))
+    if url = "" quit $case(replay, "sample": ..#SAMPLEFILE, "dry": ..#DRYFILE, : $get(^HolidayRush("weatherDataset"), ..#SAMPLEFILE))
+    quit $case(replay, "sample": ..#SAVEDURL_"/sample/v1/forecast", "dry": ..#SAVEDURL_"/dry/v1/forecast", : url)
+}
+
+/// The setting WeatherUrl of the service HolidayRush.Humidity.Service in the SCO production ("" when it is not set).
+ClassMethod Url() As %String
+{
+    set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction"), url = ""
+    for i = 1:1:prod.Items.Count() {
+        set item = prod.Items.GetAt(i)
+        continue:item.Name'="HolidayRush.Humidity.Service"
+        for j = 1:1:item.Settings.Count() {
+            if item.Settings.GetAt(j).Name = "WeatherUrl" set url = item.Settings.GetAt(j).Value
+        }
+    }
+    quit url
+}
+
 /// Replaces the hourly readings of the location with those of the forecast (live: the last day and the next 3 days; a
-/// saved answer: all its days, moved so that its second day is asOf, "now" asOf at <var>replayHour</var>), and writes
-/// one HumidityDay per day with forecast hours (an existing day keeps its record, a day that is gone is removed).
+/// forecast address, <var>replayFile</var> starting with http: the days from the day before asOf to asOf + 6, "now"
+/// asOf at <var>replayHour</var>; a saved answer file: all its days, moved so that its second day is asOf, "now" the
+/// same), and writes one HumidityDay per day with forecast hours (an existing day keeps its record, a day that is gone
+/// is removed).
 ClassMethod Fetch(locationId As %String, coordinates As %String, replayFile As %String, threshold As %Integer, asOf As %String = "", replayHour As %Integer = 7) As %String [ Language = python ]
 {
-import json, urllib.request, datetime, iris
+import json, urllib.error, urllib.request, datetime, iris
 lat, lon = [c.strip() for c in coordinates.split(",")]
-if replayFile:
+asked = replayFile.startswith(("http://", "https://"))
+if asked:
+    # the Open-Meteo forecast request for the days of the screen; a saved answer of the service weather says so
+    day0 = datetime.date.fromisoformat(asOf)
+    url = ("{}?latitude={}&longitude={}&hourly=relative_humidity_2m&timezone=auto&start_date={}&end_date={}").format(
+        replayFile, lat, lon, day0 - datetime.timedelta(days=1), day0 + datetime.timedelta(days=6))
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("{} answered HTTP {}: {}".format(replayFile, e.code, e.read().decode(errors="replace")[:300]))
+    saved = data.get("saved")
+    source = "open-meteo" if not saved else "saved" if saved.get("movedDays") == 0 else "sample"
+    now = datetime.datetime.combine(day0, datetime.time(int(replayHour)))
+elif replayFile:
     data = json.load(open(replayFile))
     source = "sample"
 else:
@@ -56,10 +106,11 @@ else:
     with urllib.request.urlopen(url, timeout=20) as r:
         data = json.load(r)
     source = "open-meteo"
-offset = datetime.timedelta(seconds=data.get("utc_offset_seconds", 0))
-now = datetime.datetime.utcnow() + offset
+if not asked:
+    offset = datetime.timedelta(seconds=data.get("utc_offset_seconds", 0))
+    now = datetime.datetime.utcnow() + offset
 times = data["hourly"]["time"]
-if replayFile:
+if replayFile and not asked:
     # a saved answer starts one day before the day it was fetched: replayed on the screen's day, asOf at replayHour
     day0 = datetime.date.fromisoformat(asOf)
     shift = day0 - (datetime.date.fromisoformat(times[0][:10]) + datetime.timedelta(days=1))
@@ -100,7 +151,7 @@ for d, v in sorted(days.items()):
 for row in list(iris.sql.exec("SELECT uid FROM SC_Data.HumidityDay WHERE locationId = ?", locationId)):
     if row[0] not in uids:
         iris.sql.exec("DELETE FROM SC_Data.HumidityDay WHERE uid = ?", row[0])
-return "{} readings from {}, {} forecast days".format(n, source, len(uids))
+return "{} readings from {}{}, {} forecast days".format(n, source, " (" + replayFile + ")" if asked else "", len(uids))
 }
 
 /// Runs the SCO KPI issue step for the KPI, then writes the numbers of each very damp day into its issue.

@@ -8,5 +8,8 @@ if 'sc { write "Compile failed",! do $system.OBJ.DisplayError(sc) do $system.Pro
 do ##class(HolidayRush.Setup).CreateModel("/opt/holidayrush/src/model")
 set sc = $System.OBJ.LoadDir("/opt/holidayrush/src", "ck", .errors, 1)
 if 'sc { write "Compile failed",! do $system.OBJ.DisplayError(sc) do $system.Process.Terminate(, 1) }
+// the humidity service waits for the start of the container: its weather source runs next to it, not in the build
+set ^HolidayRush("imageBuild") = 1
 do ##class(HolidayRush.Setup).Run("/opt/holidayrush")
+kill ^HolidayRush("imageBuild")
 halt
