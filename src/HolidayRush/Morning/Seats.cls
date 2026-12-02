@@ -235,7 +235,8 @@ ClassMethod Tick()
     }
 }
 
-/// Builds or starts over seat <var>n</var>, selectively: waits up to 10 s for its Decides that wait for SCO; a decided
+/// Builds or starts over seat <var>n</var>, selectively: waits for its Decides that wait for SCO, finishing those SCO
+/// closes late (up to CLOSESECONDS of HolidayRush.Morning.Decisions, the longest a mark counts); a decided
 /// (closed) issue is deleted; an issue of a decision that is gone, an older second issue of a decision, or one whose
 /// analysis failed or has not reached workflow in 60 s is closed and deleted; an issue waiting for the visitor stays, one
 /// without an analysis gets one.
@@ -244,7 +245,7 @@ ClassMethod Tick()
 ClassMethod Rebuild(n As %Integer)
 {
     set start = $zh, tag = ..TriggerObject(n), out = {"seat": (+n), "deleted": 0, "closed": 0, "kept": 0, "opened": 0}
-    while ..Deciding(tag) && ($zh - start < 10) { hang 0.2 }
+    while ..Deciding(tag) && ($zh - start < ##class(HolidayRush.Morning.Decisions).#CLOSESECONDS) { do ##class(HolidayRush.Morning.Keeper).FinishMarks() hang 0.2 }
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid FROM SC_Data.MorningDecision WHERE state = 'decide'")
     while rs.%Next() { set want(rs.uid) = "" }
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, status, impactedObjectId AS decision FROM SC_Data.Issue WHERE triggerType = 'BPL' AND triggerObjectId = ? ORDER BY ID DESC", tag)

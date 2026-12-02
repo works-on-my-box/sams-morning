@@ -2,10 +2,11 @@
 /// code that runs the SCO KPI issue step for a start over. Sam's "Start over" (POST /morning/start-over) only leaves a
 /// request; each tick the keeper (1) starts over on a request, (2) starts over by itself when DEMO_RESET_MINUTES (an
 /// environment variable of the container: 0 locally, 10 on the demo) is above 0 and the last action of a visitor
-/// (Decide, a rule, Start over; reading does not count) is older than that, and (3) removes the deciding marks of
-/// Decides whose process is gone. A start over is selective: an issue Sam decided is deleted and the KPI issue step
-/// opens it again with a new analysis; an open issue whose analysis waits for Sam stays as it is; an open issue whose
-/// analysis failed or has not reached workflow in 60 s is closed and deleted. The rules go back to their defaults.
+/// (Decide, a rule, Start over; reading does not count) is older than that, and (3) finishes the Decides whose process
+/// no longer waits for SCO (HolidayRush.Morning.Decisions.FinishLate). A start over is selective: an issue Sam decided
+/// is deleted and the KPI issue step opens it again with a new analysis; an open issue whose analysis waits for Sam
+/// stays as it is; an open issue whose analysis failed or has not reached workflow in 60 s is closed and deleted. The
+/// rules go back to their defaults.
 /// The usable stock count is not run again: the data did not change. With demo seats (DEMO_SLOTS above 0) the keeper also
 /// builds and starts over the seats, one at a time (HolidayRush.Morning.Seats).
 Class HolidayRush.Morning.Keeper Extends Ens.BusinessService
@@ -19,7 +20,7 @@ Parameter STUCKSECONDS = 60;
 Method OnProcessInput(pInput As %RegisteredObject, Output pOutput As %RegisteredObject) As %Status
 {
     try {
-        do ..ClearMarks()
+        do ..FinishMarks()
         if $data(^HolidayRush("keeper", "request")) {
             do ..Run("request")
         } elseif ..IdleDue() {
@@ -37,13 +38,14 @@ Method OnProcessInput(pInput As %RegisteredObject, Output pOutput As %Registered
     quit $$$OK
 }
 
-/// One start over: waits up to 10 s for the Decides that wait for SCO, resets, stores how long it took.
+/// One start over: waits for the Decides that wait for SCO, finishing those SCO closes late (up to CLOSESECONDS of
+/// HolidayRush.Morning.Decisions, the longest a mark counts), resets, stores how long it took.
 Method Run(reason As %String)
 {
     kill ^HolidayRush("keeper", "request"), ^HolidayRush("keeper", "dirty")
     set ^HolidayRush("keeper", "state") = "resetting"
     set start = $zh
-    while ..AnyDeciding() && ($zh - start < 10) { hang 0.2 }
+    while ..AnyDeciding() && ($zh - start < ##class(HolidayRush.Morning.Decisions).#CLOSESECONDS) { do ..FinishMarks() hang 0.2 }
     set out = ..Reset()
     set out.reason = reason, out.seconds = +$fnumber($zh - start, "", 2)
     set ^HolidayRush("keeper", "last") = out.%ToJSON()
@@ -74,7 +76,7 @@ ClassMethod Reset() As %DynamicObject
             set out.kept = out.kept + 1
         }
     }
-    kill ^HolidayRush("rules")
+    kill ^HolidayRush("rules"), ^HolidayRush("decideFailed")
     set out.open = ##class(HolidayRush.Morning.Decisions).OpenIssues()
     set out.waited = ##class(HolidayRush.Morning.Decisions).WaitForAnalyses(20)
     // the SCO task of every minute may run the KPI issue step at the same moment: one open issue per decision, the newest
@@ -140,7 +142,7 @@ ClassMethod IdleDue() As %Boolean
     quit (##class(HolidayRush.Morning.Decisions).Now() - $get(^HolidayRush("keeper", "lastAction"), 0) > (minutes * 60))
 }
 
-/// True while a Decide waits for SCO (a deciding mark younger than 30 s).
+/// True while a Decide waits for SCO (a deciding mark that counts: HolidayRush.Morning.Decisions.Deciding).
 ClassMethod AnyDeciding() As %Boolean
 {
     set uid = "", any = 0
@@ -152,17 +154,21 @@ ClassMethod AnyDeciding() As %Boolean
     quit any
 }
 
-/// Removes the deciding marks older than 30 s whose Decide no longer holds the lock (its process is gone).
-ClassMethod ClearMarks()
+/// The deciding marks whose Decide no longer holds the lock (it answered 202, or its process is gone): each is finished
+/// or dropped by HolidayRush.Morning.Decisions.FinishLate, with the lock held.
+ClassMethod FinishMarks()
 {
     set uid = ""
     for {
         set uid = $order(^HolidayRush("deciding", uid))
         quit:(uid = "")
-        continue:(##class(HolidayRush.Morning.Decisions).Deciding(uid) '= "")
         lock +^HolidayRush("deciding", uid):0
         continue:'$test
-        kill ^HolidayRush("deciding", uid)
+        try {
+            do ##class(HolidayRush.Morning.Decisions).FinishLate(uid)
+        } catch ex {
+            $$$LOGERROR("Keeper, issue "_uid_": "_ex.DisplayString())
+        }
         lock -^HolidayRush("deciding", uid)
     }
 }

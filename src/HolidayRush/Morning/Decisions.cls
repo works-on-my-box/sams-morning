@@ -23,6 +23,21 @@ Parameter WORKFLOWROLE = "HolidayRush.Decisions";
 /// Days of the week an order placed today protects, from its arrival.
 Parameter WINDOWDAYS = 7;
 
+/// Seconds a Decide waits for SCO to close the issue (SCO takes about 5 s, longer when Decides come together on a small
+/// machine). Then it answers 202 deciding, and the keeper of the state finishes the decision when SCO closes the issue.
+/// The numbers that go with it: DECIDESECONDS below MARKSECONDS below 60 s, the answer time of the web gateway
+/// (webgateway/CSP.ini) and of a proxy in front of it; the keeper waits for the deciding marks before a start over
+/// (HolidayRush.Morning.Keeper.Run, HolidayRush.Morning.Seats.Rebuild) up to CLOSESECONDS.
+Parameter DECIDESECONDS = 25;
+
+/// Seconds the deciding mark of a Decide that waits for SCO counts (the row is deciding, the strip counts it as decided);
+/// a mark older than that whose process is gone without handing it to the keeper does not count.
+Parameter MARKSECONDS = 40;
+
+/// Seconds from Sam's choice within which SCO must close the issue: a Decide that has handed its mark to the keeper
+/// counts as deciding until then; after it the decision was not taken, its row shows the reason.
+Parameter CLOSESECONDS = 60;
+
 /// CrunchCo rule of damp air: the goods that go stale or sticky in damp air (the contest: "soft goods like cookies",
 /// "before the candy canes get sticky") - the product category Cookies and the items named here.
 Parameter DAMPCATEGORY = "Cookies";
@@ -199,6 +214,9 @@ ClassMethod List(seat As %String = "") As %DynamicObject
             "deadlineToday": ($zdateh(rs.deadline, 3) <= a0), "issue": (rs.uid), "issueStatus": (status),
             "state": ($select(decided: "decided", mark '= "": "deciding", status = "closed": "closed", 1: "open")), "options": []}
         if mark '= "" set row.deciding = {"option": ($list(mark, 1)), "user": ($list(mark, 2)), "seconds": (+$fnumber(..Now() - $list(mark, 3), "", 1))}
+        // a Decide SCO did not close in CLOSESECONDS: the reason stays in the row until the next Decide of the issue
+        set failed = $select(mark = "": $get(^HolidayRush("decideFailed", rs.uid)), 1: "")
+        if (failed '= "") && 'decided set row.failed = {"option": ($list(failed, 1)), "reason": ($list(failed, 2))}
         set a = sco.latestAnalysis
         if $isobject(a) {
             set row.analysis = {"status": (a.status), "why": (a.rootCauseAnalysis), "impact": (a.impactAnalysis), "recommendation": (a.recommendation), "actionTaken": (a.actionTaken)}
@@ -272,9 +290,11 @@ ClassMethod List(seat As %String = "") As %DynamicObject
 /// same call as POST /api/SC/scbi/v1/completeissueworkflow, waits until the analysis process has closed the issue
 /// and writes the user ($username, Sam) as its resolution user through the SCO data API (the same as
 /// PATCH /api/SC/scdata/v1/issues/{uid}). SCO takes about 5 s; meanwhile the decision is marked deciding (one Decide
-/// per issue at a time, a second one gets 409; the list shows the row as deciding to every reader). Needs the resource
-/// HolidayRush_Decide. Returns [HTTP code, answer]; seconds: from the request to SCO's confirmation. <var>seat</var>:
-/// the visitor's demo seat, whose issues alone he decides (another one: 403); "" for Sam's own page.
+/// per issue at a time, a second one gets 409; the list shows the row as deciding to every reader). When SCO has not
+/// closed the issue in DECIDESECONDS, the answer is 202 deciding: the mark stays and the keeper of the state finishes the
+/// decision (FinishLate) once SCO closes the issue. Needs the resource HolidayRush_Decide. Returns [HTTP code, answer];
+/// seconds: from the request to SCO's confirmation (to the 202). <var>seat</var>: the visitor's demo seat, whose issues
+/// alone he decides (another one: 403); "" for Sam's own page.
 ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "") As %DynamicArray
 {
     set begin = $zh
@@ -295,13 +315,22 @@ ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "")
     // one Decide per issue at a time: the lock is held until SCO has confirmed
     lock +^HolidayRush("deciding", issueUid):0
     if '$test quit [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
+    set keep = 1
     try {
-        set answer = ..DecideHeld(issueUid, id, option, begin)
+        // a Decide that answered 202 leaves its mark to the keeper: finished here when it can be (SCO has closed the
+        // issue, or the mark no longer counts), else the issue is still being decided
+        if $data(^HolidayRush("deciding", issueUid)) do ..FinishLate(issueUid)
+        if ..Deciding(issueUid) '= "" {
+            set answer = [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
+        } else {
+            set keep = 0, answer = ..DecideHeld(issueUid, id, option, begin), keep = (answer.%Get(0) = 202)
+        }
     } catch ex {
         set answer = [500, {"error": (ex.DisplayString())}]
     }
-    // the mark goes on every way out
-    kill ^HolidayRush("deciding", issueUid)
+    // the mark of this Decide goes on every way out but 202, where the keeper finishes the decision; the mark of an
+    // earlier Decide stays with the keeper
+    kill:'keep ^HolidayRush("deciding", issueUid)
     lock -^HolidayRush("deciding", issueUid)
     quit answer
 }
@@ -320,6 +349,7 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
     if 'found quit [400, {"reason": "notAnOption", "error": "option is the number of an option of the issue's analysis", "options": (options)}]
     // the mark: until SCO confirms, every reader of the list sees the row as deciding and the strip counts it as decided
     // (with SCO's answer for the issue as it is now: SCO holds that answer until it has closed the issue)
+    kill ^HolidayRush("decideFailed", issueUid)
     set ^HolidayRush("deciding", issueUid) = $lb(option, $username, ..Now(), sco.%ToJSON())
     set start = $zh
     set result = ##class(HolidayRush.Morning.ScoCalls).Complete(issueUid, option)
@@ -330,10 +360,17 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
         set status = ""
         &sql(SELECT status INTO :status FROM SC_Data.Issue WHERE ID = :id)
         quit:(status = "closed")
-        quit:($zh - start > 10)
+        quit:($zh - start > ..#DECIDESECONDS)
         hang 0.02
     }
-    if status '= "closed" quit [504, {"error": ("SCO has not closed issue "_issueUid_" in 10 s"), "issueStatus": (status)}]
+    if status '= "closed" {
+        // SCO took the choice and closes the issue later: the mark goes to the keeper (its fifth piece), which writes
+        // the resolution user when SCO has closed the issue, or the reason after CLOSESECONDS
+        set $list(^HolidayRush("deciding", issueUid), 5) = 1
+        quit [202, {"issue": (issueUid), "state": "deciding", "option": (option), "issueStatus": (status),
+            "note": ("SCO has taken the choice and has not closed the issue in "_..#DECIDESECONDS_" s: the row is decided when SCO closes it"),
+            "seconds": (+$fnumber($zh - begin, "", 2)), "scoSeconds": (+$fnumber(taken, "", 2))}]
+    }
     set result = ##class(HolidayRush.Morning.ScoCalls).SetResolutionUser(issueUid)
     set sco = ##class(HolidayRush.Morning.ScoCalls).Issue(issueUid)
     quit [200, {"issue": (issueUid), "status": (sco.status), "resolutionType": (sco.resolutionType), "resolutionUser": (sco.resolutionUser),
@@ -341,13 +378,56 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
 }
 
 /// The deciding mark of an issue while a Decide waits for SCO: $lb(option, user, since, SCO's answer for the issue
-/// when Sam decided), or "". A mark older than 30 s is not counted (its process is gone).
+/// when Sam decided[, 1 when the Decide has answered 202 and the keeper finishes it]), or "". A mark counts for
+/// MARKSECONDS (older, its process is gone), a mark handed to the keeper for CLOSESECONDS.
 ClassMethod Deciding(issueUid As %String) As %List
 {
     set mark = $get(^HolidayRush("deciding", issueUid))
     quit:(mark = "") ""
-    quit:(..Now() - $list(mark, 3) > 30) ""
+    quit:(..Now() - $list(mark, 3) > $select($listget(mark, 5): ..#CLOSESECONDS, 1: ..#MARKSECONDS)) ""
     quit mark
+}
+
+/// The keeper's part of a Decide whose process no longer waits for SCO (it answered 202, or it is gone): called every
+/// second with the lock of the issue's mark held. SCO has closed the issue: the user who decided (the mark's) becomes
+/// its resolution user, the row is decided; the mark still counts: nothing yet; the mark no longer counts: the decision
+/// was not taken, the row gets the reason. The mark goes in both ends, and when the issue is gone.
+ClassMethod FinishLate(issueUid As %String)
+{
+    set mark = $get(^HolidayRush("deciding", issueUid))
+    quit:(mark = "")
+    set status = ""
+    &sql(SELECT status INTO :status FROM SC_Data.Issue WHERE uid = :issueUid)
+    if SQLCODE = 100 kill ^HolidayRush("deciding", issueUid) quit
+    if status = "closed" {
+        do ##class(HolidayRush.Morning.ScoCalls).SetResolutionUser(issueUid)
+        kill ^HolidayRush("deciding", issueUid)
+        quit
+    }
+    quit:(..Deciding(issueUid) '= "")
+    set ^HolidayRush("decideFailed", issueUid) = $lb($list(mark, 1), "SCO has not closed issue "_issueUid_" in "_$select($listget(mark, 5): ..#CLOSESECONDS, 1: ..#MARKSECONDS)_" s")
+    kill ^HolidayRush("deciding", issueUid)
+}
+
+/// For the checks only (POST /morning/close-delay, HolidayRush_Run): the seconds the analysis process waits before it
+/// closes the next decided issue, then 0 again; a delay not used in 2 minutes is dropped.
+ClassMethod CloseDelay() As %Integer
+{
+    set delay = $get(^HolidayRush("closeDelay"))
+    kill ^HolidayRush("closeDelay")
+    quit:(delay = "") 0
+    quit:(..Now() - $list(delay, 2) > 120) 0
+    quit +$list(delay, 1)
+}
+
+/// POST /morning/close-delay {"seconds": n}: for the checks of a Decide that SCO closes late, the next close of a
+/// decided issue waits n seconds (0 to 90). Needs the resource HolidayRush_Run (not Sam's).
+ClassMethod SetCloseDelay(seconds) As %DynamicArray
+{
+    if '$system.Security.Check("HolidayRush_Run", "USE") quit [403, {"error": "The close delay is for the checks: it needs the resource HolidayRush_Run"}]
+    if $isobject(seconds) || (seconds '? 1.2N) || (seconds > 90) quit [400, {"reason": "badRequest", "error": "seconds is a whole number from 0 to 90"}]
+    set ^HolidayRush("closeDelay") = $lb(+seconds, ..Now())
+    quit [200, {"closeDelay": (+seconds)}]
 }
 
 /// Seconds since 1840-12-31 UTC.
@@ -382,7 +462,7 @@ ClassMethod FullReset() As %DynamicArray
     }
     for i = 1:1:$listlength(uids) do ##class(HolidayRush.Morning.ScoCalls).Delete($list(uids, i))
     // the rules back to their defaults, the page's state with them
-    kill ^HolidayRush("rules")
+    kill ^HolidayRush("rules"), ^HolidayRush("decideFailed")
     do ##class(HolidayRush.Morning.Keeper).Clear()
     quit [200, {"deleted": ($listlength(uids)), "refresh": (..Refresh())}]
 }

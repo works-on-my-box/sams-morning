@@ -142,7 +142,9 @@
   // the start over by idleness)
   function schedule() {
     clearTimeout(S.timer);
-    const ms = S.dec && S.dec.state === "resetting" ? POLL_RESETTING_MS : Object.keys(S.pending).length ? POLL_DECIDING_MS : POLL_IDLE_MS;
+    // a row stays deciding after the Decide answered when SCO closes the issue late (202): read often until it is decided
+    const deciding = Object.keys(S.pending).length || (S.dec && (S.dec.decisions || []).some(d => d.state === "deciding"));
+    const ms = S.dec && S.dec.state === "resetting" ? POLL_RESETTING_MS : deciding ? POLL_DECIDING_MS : POLL_IDLE_MS;
     S.timer = setTimeout(refresh, ms);
   }
   function refresh() {
@@ -447,7 +449,9 @@
       const rec = (x.options || []).find(o => o.recommended);
       if (rec) what.append(el("span", "line rec1", "Recommended: " + rec.name + " \u00b7 " + mainEffect(x, rec)));
     }
-    if (S.failed[x.decision]) what.append(el("span", "line failed", "Not decided: " + S.failed[x.decision]));
+    // refused at once (this page), or not closed by SCO in time after the Decide answered (the list)
+    const failed = S.failed[x.decision] || (st.state !== "deciding" && x.failed && x.failed.reason);
+    if (failed) what.append(el("span", "line failed", "Not decided: " + failed));
     const why = dueWhy(x);
     r.append(el("summary", null, el("span", "kind", KIND[x.type] || "Decision"), what,
       el("span", "due", today ? "today" : "by " + wdm(x.deadline), why ? el("small", "dueWhy", why) : null)));

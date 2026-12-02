@@ -66,7 +66,11 @@ XData BPL [ XMLNamespace = "http://www.intersystems.com/bpl" ]
 <sync name='waitSam' calls='askSam' type='all' xpos='200' ypos='650' />
 <code name='close' xpos='200' ypos='800' ><![CDATA[
  // SCO closes the issue with the workflow action; a task cancelled by SCO (closing the issue cancels it) ends here
- if context.choice '= "Cancelled" $$$ThrowOnError(##class(SC.Core.Util.IssueUtil).WorkflowActionStatus(request.issueId, 1))
+ if context.choice '= "Cancelled" {
+   // for the checks of a Decide SCO closes late only (POST /morning/close-delay, not Sam's): 0 otherwise
+   hang ##class(HolidayRush.Morning.Decisions).CloseDelay()
+   $$$ThrowOnError(##class(SC.Core.Util.IssueUtil).WorkflowActionStatus(request.issueId, 1))
+ }
 ]]></code>
 </sequence>
 </process>

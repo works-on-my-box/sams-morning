@@ -36,6 +36,11 @@ PROCESS = "HolidayRush.Morning.DecisionAnalysis"
 WINDOW = 7
 READY_S = 5.0
 NAME = "C2 decisions: "
+# how long a check waits for the result before it fails: three times and more what the steps take on a machine with two
+# cores (the times themselves are budgets for four cores, checked apart: t.timing); a Decide SCO closes late is decided
+# by the keeper up to 60 s after it
+READY_LIMIT_S = 90
+CONFIRM_LIMIT_S = 90
 
 
 def rnd(x):
@@ -257,15 +262,27 @@ def decisions(t, auth):
 
 def wait_ready(t, auth, since, n):
     """Seconds from <since> until the list is ready with n decisions, each open with its analysis waiting for Sam (None
-    after 30 s), and the list then."""
+    after READY_LIMIT_S), and the list then."""
     while True:
         d = decisions(t, auth)
         rows = d["decisions"]
         if d.get("state") == "ready" and len(rows) == n and all(r.get("state") == "open" and (r.get("analysis") or {}).get("status") == "workflow" for r in rows):
             return time.time() - since, d
-        if time.time() - since > 30:
+        if time.time() - since > READY_LIMIT_S:
             return None, d
         time.sleep(0.1)
+
+
+def wait_decided(t, auth, keys, since):
+    """Seconds from <since> until every decision of <keys> is decided in the list (a Decide that answered 202 is decided
+    by the keeper when SCO closes the issue; None after CONFIRM_LIMIT_S), and the rows of <keys> then."""
+    while True:
+        rows = {r["decision"]: r for r in decisions(t, auth)["decisions"] if r["decision"] in keys}
+        if len(rows) == len(keys) and all(r.get("state") == "decided" for r in rows.values()):
+            return time.time() - since, rows
+        if time.time() - since > CONFIRM_LIMIT_S:
+            return None, rows
+        time.sleep(0.2)
 
 
 def start_over(t, auth, n):
@@ -297,14 +314,15 @@ def run(t):
     while True:
         rows = {r["decision"]: r for r in decisions(t, sam)["decisions"]}
         ready = [k for k in wanted if rows.get(k, {}).get("analysis", {}).get("status") == "workflow"]
-        if len(ready) == len(wanted) or time.time() - started > 30:
+        if len(ready) == len(wanted) or time.time() - started > READY_LIMIT_S:
             break
         time.sleep(0.1)
     waited = time.time() - started
     # SCO's queue runs one issue analysis a second (its "Run Issue Analysis", one at a time): N decisions opened together
-    # take about N s (5.58-6.1 s measured for six); after Sam's start over with one decision the limit is READY_S (below)
-    t.check(NAME + "after the full reset of {} decisions every analysis waits for Sam within {} s (SCO's queue: one a second)".format(len(wanted), len(wanted) + 4),
-            (sorted(wanted), True), (sorted(ready), waited <= len(wanted) + 4))
+    # take about N s (5.58-6.1 s measured for six); after Sam's start over with one decision the budget is READY_S (below)
+    t.check(NAME + "after the full reset of {} decisions every analysis waits for Sam".format(len(wanted)), sorted(wanted), sorted(ready))
+    t.timing(NAME + "after the full reset of {} decisions every analysis waits for Sam (SCO's queue: one a second)".format(len(wanted)),
+             waited if len(ready) == len(wanted) else None, len(wanted) + 4)
 
     # the issues: opened by the SCO KPI issue step, one for each decision
     issues = [i for i in kpi_issues(t) if i.get("status") != "closed"]
@@ -320,10 +338,11 @@ def run(t):
     state = decisions(t, sam).get("state")
     meanwhile = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
     took, listed = wait_ready(t, sam, asked, len(wanted))
-    t.check(NAME + "Sam's start over: 202 resetting, Decide meanwhile 409, ready within 10 s, the open issues waiting for Sam kept",
+    t.check(NAME + "Sam's start over: 202 resetting, Decide meanwhile 409, ready, the open issues waiting for Sam kept",
             (202, "resetting", "resetting", 409, True, open_uids),
-            (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None and took <= 10,
+            (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None,
              sorted(r.get("issue") for r in listed["decisions"])))
+    t.timing(NAME + "Sam's start over with every decision open: ready", took, 10)
 
     # the list: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars), then the rest by
     # their last day (the deadline, or today when it is past), baskets, then dollars (none for the plan)
@@ -485,10 +504,11 @@ def run(t):
             now = decisions(t, sam)
             r = {x["decision"]: x for x in now["decisions"]}.get(key, {})
             same = sco_issue(t, uid).get("latestAnalysis") or {}
-            t.check(NAME + key + ": rule priority '{}': answer within 0.3 s, the list marks the option the analysis holds for it, the analysis is the same".format(rule),
-                    (200, True, rule, [(data.get("recommendedBy") or {}).get(rule)], (a.get("recordCreatedTime"), "workflow")),
-                    (status, took < 0.3, now.get("priority"), [o.get("option") for o in r.get("options", []) if o.get("recommended")],
+            t.check(NAME + key + ": rule priority '{}': the list marks the option the analysis holds for it, the analysis is the same".format(rule),
+                    (200, rule, [(data.get("recommendedBy") or {}).get(rule)], (a.get("recordCreatedTime"), "workflow")),
+                    (status, now.get("priority"), [o.get("option") for o in r.get("options", []) if o.get("recommended")],
                      (same.get("recordCreatedTime"), same.get("status"))))
+            t.timing(NAME + key + ": rule priority '{}': the answer (SCO is not called)".format(rule), took, 0.3)
         bad = {"another value": {"priority": "fastest"}, "another key": {"priority": "cheapest", "delay": "normal"}, "no body": None, "a list": ["cheapest"]}
         t.check_map(NAME + "rule priority: another value or another body: 400", {n: 400 for n in bad},
                     {n: t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body=b)[0] for n, b in bad.items()})
@@ -538,6 +558,7 @@ def run(t):
         done = {}
         first = threading.Thread(target=lambda: done.setdefault("answer", t.call("/api/holidayrush/morning/decide", auth=sam, method="POST",
                                                                                    body={"issue": uid, "option": option})))
+        began = time.time()
         first.start()
         time.sleep(1.0)
         asked = time.time()
@@ -547,22 +568,28 @@ def run(t):
         mine_status, mine = t.call("/api/holidayrush/morning/issue/" + uid, auth=sam)
         issue_s = time.time() - asked
         second = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})[0]
-        first.join(30)
+        first.join(CONFIRM_LIMIT_S)
         status, answer = done.get("answer", (None, {}))
         row = {r["decision"]: r for r in mid["decisions"]}.get(key, {})
         strip = mid["strip"]
-        t.check(NAME + key + ": 1 s into Decide the list answers at once, the row is deciding with the option, the strip counts it as decided",
-                (True, "deciding", option, "sam", f["baskets"], f["baskets"], 1),
-                (list_s < 1.0, row.get("state"), (row.get("deciding") or {}).get("option"), (row.get("deciding") or {}).get("user"),
+        t.check(NAME + key + ": 1 s into Decide the list answers, the row is deciding with the option, the strip counts it as decided",
+                ("deciding", option, "sam", f["baskets"], f["baskets"], 1),
+                (row.get("state"), (row.get("deciding") or {}).get("option"), (row.get("deciding") or {}).get("user"),
                  before.get("withoutDecision", {}).get("baskets", 0) - strip.get("withoutDecision", {}).get("baskets", 0),
                  strip.get("decidedWaiting", {}).get("baskets", 0) - before.get("decidedWaiting", {}).get("baskets", 0),
                  strip.get("made", 0) - before.get("made", 0)))
+        t.timing(NAME + key + ": 1 s into Decide the list answers at once (not after SCO)", list_s, 1.0)
         mine = mine if isinstance(mine, dict) else {}
-        t.check(NAME + key + ": 1 s into Decide the issue route answers at once with SCO's answer from the moment Sam decided and the deciding mark",
-                (200, True, uid, True, option), (mine_status, issue_s < 1.0, mine.get("uid"), mine.get("status") != "closed", (mine.get("deciding") or {}).get("option")))
+        t.check(NAME + key + ": 1 s into Decide the issue route answers with SCO's answer from the moment Sam decided and the deciding mark",
+                (200, uid, True, option), (mine_status, mine.get("uid"), mine.get("status") != "closed", (mine.get("deciding") or {}).get("option")))
+        t.timing(NAME + key + ": 1 s into Decide the issue route answers at once (not after SCO)", issue_s, 1.0)
         t.check(NAME + key + ": a second Decide of the same issue while SCO takes the first: 409", 409, second)
-        t.check(NAME + key + ": Sam decides option " + option, 200, status)
-        t.check(NAME + key + ": SCO confirms the choice within 8 s of Decide", True, isinstance(answer, dict) and 0 < answer.get("seconds", 99) <= 8)
+        # 200 once SCO has closed the issue; 202 when SCO closes it later than 25 s, then the keeper finishes the decision
+        confirmed, _ = wait_decided(t, sam, [key], began)
+        t.check(NAME + key + ": Sam decides option {}: 200 (or 202, SCO closing late), then the row is decided".format(option),
+                (True, True), (status in (200, 202), confirmed is not None))
+        t.timing(NAME + key + ": SCO confirms the choice (Decide's answer, seconds)",
+                 answer.get("seconds") if status == 200 and isinstance(answer, dict) else confirmed, 8)
         sco = sco_issue(t, uid)
         a = sco.get("latestAnalysis") or {}
         t.check(NAME + key + ": SCO issue closed by the workflow action, Sam as the resolution user",
@@ -597,12 +624,14 @@ def run(t):
     t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body={"priority": "cheapest"})
     status, _, took, d = start_over(t, sam, len(wanted))
     now = {r["decision"]: r.get("issue") for r in d["decisions"]}
-    t.check(NAME + "Sam's start over after deciding every decision: ready within 10 s, a new issue for each, the decided ones deleted, the rules back to customer first",
+    t.check(NAME + "Sam's start over after deciding every decision: ready, a new issue for each, the decided ones deleted, the rules back to customer first",
             (202, True, sorted(decided), [], "customer first", 0),
-            (status, took is not None and took <= 10, sorted(k for k in decided if now.get(k) not in (None, decided[k])),
+            (status, took is not None, sorted(k for k in decided if now.get(k) not in (None, decided[k])),
              [x.get("uid") for x in kpi_issues(t) if x.get("uid") in decided.values()], d.get("priority"), d.get("strip", {}).get("made")))
+    t.timing(NAME + "Sam's start over after deciding every decision: ready", took, 10)
 
-    # two Decides of different issues at once: both confirmed (the time says whether SCO takes them side by side)
+    # two Decides of different issues at once: both taken (200, or 202 when SCO closes later than 25 s) and both decided
+    # (the time says whether SCO takes them side by side)
     two = d["decisions"][:2]
     if len(two) == 2:
         done = {}
@@ -612,10 +641,13 @@ def run(t):
         for g in go:
             g.start()
         for g in go:
-            g.join(30)
-        both_s = time.time() - asked
-        t.check(NAME + "two Decides of different issues at once: both confirmed within 16 s", ([200, 200], True),
-                ([done.get(r["decision"], (None,))[0] for r in two], both_s <= 16))
+            g.join(CONFIRM_LIMIT_S)
+        both_s, rows = wait_decided(t, sam, [r["decision"] for r in two], asked)
+        t.check(NAME + "two Decides of different issues at once: both taken (200 or 202), both decided by sam",
+                ([True, True], [("decided", "sam"), ("decided", "sam")]),
+                ([done.get(r["decision"], (None,))[0] in (200, 202) for r in two],
+                 [(rows.get(r["decision"], {}).get("state"), (rows.get(r["decision"], {}).get("decided") or {}).get("user")) for r in two]))
+        t.timing(NAME + "two Decides of different issues at once: both confirmed", both_s, 16)
         start_over(t, sam, len(wanted))
 
     # 30 start overs in a row, Sam deciding the top decision before every tenth: each ready within 10 s, never two open
@@ -633,10 +665,11 @@ def run(t):
         open_now = [i.get("impactedObjectId") for i in kpi_issues(t) if i.get("status") != "closed"]
         if len(open_now) != len(set(open_now)) or sorted(open_now) != sorted(wanted):
             doubles.append(k)
-    t.check(NAME + "30 start overs in a row (a decision before every tenth): all ready within 10 s, one open issue for each decision every time",
-            (30, []), (sum(1 for x in took_all if x is not None and x <= 10), doubles))
-    t.check(NAME + "Sam's start over after one decision: its new analysis waits for Sam within {:.0f} s (three times)".format(READY_S),
-            [True] * len(after_one), [x is not None and x <= READY_S for x in after_one])
+    t.check(NAME + "30 start overs in a row (a decision before every tenth): all ready, one open issue for each decision every time",
+            (30, []), (sum(1 for x in took_all if x is not None), doubles))
+    t.timing(NAME + "30 start overs in a row: the slowest ready", None if None in took_all else max(took_all), 10)
+    t.timing(NAME + "Sam's start over after one decision: its new analysis waits for Sam (the slowest of three)",
+             None if None in after_one or not after_one else max(after_one), READY_S)
 
     # the damp-air row comes and goes with the forecast: dry - no row, SCO closes its issue as no longer valid, no open
     # issue of task 3; the sample again - the row is back with one open issue; a live run - the list does not change
@@ -654,8 +687,9 @@ def run(t):
         status, _ = t.call("/api/holidayrush/humidity/run?replay=sample", method="POST")
         took, d = wait_ready(t, sam, asked, len(wanted))
         open5 = [x.get("uid") for x in kpi_issues(t) if x.get("impactedObjectId") == damp[0] and x.get("status") != "closed"]
-        t.check(NAME + damp[0] + ": the sample again: the row is back, one open issue for it, its analysis waits for Sam within 10 s",
-                (200, True, 1, True), (status, damp[0] in [r["decision"] for r in d["decisions"]], len(open5), took is not None and took <= 10))
+        t.check(NAME + damp[0] + ": the sample again: the row is back, one open issue for it, its analysis waits for Sam",
+                (200, True, 1, True), (status, damp[0] in [r["decision"] for r in d["decisions"]], len(open5), took is not None))
+        t.timing(NAME + damp[0] + ": the sample again: its analysis waits for Sam", took, 10)
         before = sorted((r["decision"], r.get("issue"), r.get("state")) for r in d["decisions"])
         t.call("/api/holidayrush/humidity/run", method="POST")
         after = sorted((r["decision"], r.get("issue"), r.get("state")) for r in decisions(t, sam)["decisions"])

@@ -25,12 +25,15 @@ ClassMethod Complete(uid As %String, option As %String) As %DynamicObject
     quit ..Leave(io, err, result)
 }
 
-/// The user of this process as the resolution user of the issue (PATCH /api/SC/scdata/v1/issues/{uid}).
+/// The user who decided as the resolution user of the issue (PATCH /api/SC/scdata/v1/issues/{uid}): the user of the
+/// issue's deciding mark, which Decide writes with its $username (the keeper finishes a Decide SCO closed late for
+/// that user), else the user of this process.
 ClassMethod SetResolutionUser(uid As %String) As %DynamicObject
 {
     new $roles, %request, %response
     set io = ..Enter(uid), err = "", result = ""
-    try { set result = ##class(SC.Core.API.Data.IssueApiImpl).UpdateIssue(uid, {"resolutionUser": ($username)}) } catch ex { set err = ex }
+    set mark = $get(^HolidayRush("deciding", uid)), user = $select(mark '= "": $list(mark, 2), 1: $username)
+    try { set result = ##class(SC.Core.API.Data.IssueApiImpl).UpdateIssue(uid, {"resolutionUser": (user)}) } catch ex { set err = ex }
     quit ..Leave(io, err, result)
 }
 

@@ -68,7 +68,7 @@ def seats(t):
     return t.call(API + "/morning/seats")[1]
 
 
-def wait_ready(t, timeout=240):
+def wait_ready(t, timeout=360):
     """Waits until every seat is ready and none waits for the keeper; seconds waited, or None."""
     start = time.time()
     while time.time() - start < timeout:
@@ -161,8 +161,17 @@ def run(t):
         th.start()
     for th in threads:
         th.join()
-    t.check(NAME + "two seats decide one decision at the same time: both closed in SCO by sam",
-            [(200, "closed", "sam"), (200, "closed", "sam")], [(answers[k][0], answers[k][1].get("status"), answers[k][1].get("resolutionUser")) for k in "ab"])
+    # 200 once SCO has closed the issue; 202 when SCO closes it later than 25 s, then the keeper decides the row
+    started = time.time()
+    while time.time() - started < 90:
+        da, db = a.decisions(), b.decisions()
+        if all(next(r for r in d["decisions"] if r["decision"] == top["decision"])["state"] == "decided" for d in (da, db)):
+            break
+        time.sleep(0.5)
+    t.check(NAME + "two seats decide one decision at the same time: both taken (200 or 202), both decided by sam",
+            [(True, "decided", "sam"), (True, "decided", "sam")],
+            [(answers[k][0] in (200, 202),) + (lambda r: (r["state"], (r.get("decided") or {}).get("user")))(next(r for r in d["decisions"] if r["decision"] == top["decision"]))
+             for k, d in (("a", da), ("b", db))])
     da, db, base = a.decisions(), b.decisions(), Visitor(sam).decisions()
     row = {k: next(r for r in d["decisions"] if r["decision"] == top["decision"]) for k, d in (("a", da), ("b", db), ("sam", base))}
     t.check(NAME + "each seat shows its own choice, Sam's page none", [("decided", rec["option"]), ("decided", other["option"]), "open"],

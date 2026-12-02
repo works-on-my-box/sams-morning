@@ -10,8 +10,13 @@ A test file defines run(t) and reports each check with t.check or t.check_map:
                      errors included; auth: True superuser, False no login, or (user, password); body: sent as JSON
   t.check(name, expected, got)
   t.check_map(name, expected, got)   two dicts; a failure names the first keys that differ
-Every check prints "ok: <name>" or "FAIL: <name>: expected ..., got ...".
-The exit code is 0 only when every check is ok. Arguments: names of test files to run (default: all).
+  t.timing(name, seconds, budget)    a time apart from the result it belongs to: seconds measured (None: it never came)
+                     against its budget for a four-core machine
+Every check prints "ok: <name>" or "FAIL: <name>: expected ..., got ...". A time prints "time: <name>: 3.1 s (budget
+10 s)", or over its budget "slow: <name>: 12.4 s (budget 10 s)": not a failure - the result of the same step is its own
+check - unless STRICT_TIMING=1, which makes every time a check ("FAIL: <name>: 12.4 s, budget 10 s").
+The last line: "N ok, F failed, K slow". The exit code is 0 only when no check failed. Arguments: names of test files
+to run (default: all).
 """
 import base64
 import csv
@@ -31,12 +36,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = os.environ.get("APP_URL", "http://webgateway")
 AUTH = "Basic " + base64.b64encode(b"superuser:SYS").decode()
 FOLDERS = {"monday": "dataset-monday", "snapshot": "dataset"}
+# the times of the checks are budgets for a four-core machine: over a budget a time is "slow", a failure only with this
+STRICT_TIMING = os.environ.get("STRICT_TIMING", "") not in ("", "0")
 
 
 class Checks:
     def __init__(self):
         self.ok = 0
         self.failed = 0
+        self.slow = 0
         self._loaded = None
 
     def loaded(self):
@@ -96,6 +104,17 @@ class Checks:
             shown = "; ".join("{}: expected {!r}, got {!r}".format(k, expected.get(k), got.get(k)) for k in diff[:3])
             print("FAIL: {}: {} of {} keys differ, e.g. {}".format(name, len(diff), len(keys), shown))
 
+    def timing(self, name, seconds, budget):
+        took = "never" if seconds is None else "{:.2f} s".format(seconds)
+        if seconds is not None and seconds <= budget:
+            print("time: {}: {} (budget {:g} s)".format(name, took, budget))
+        elif STRICT_TIMING:
+            self.failed += 1
+            print("FAIL: {}: {}, budget {:g} s".format(name, took, budget))
+        else:
+            self.slow += 1
+            print("slow: {}: {} (budget {:g} s)".format(name, took, budget))
+
 
 def main(names):
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
@@ -117,7 +136,8 @@ def main(names):
             print("FAIL: {}: stopped with {}: {}{}".format(os.path.basename(path), type(e).__name__, e, hint))
             if not unreachable:
                 traceback.print_exc(limit=2, file=sys.stdout)
-    print("{} ok, {} failed{}".format(t.ok, t.failed, ", dataset {}/ (asOf {})".format(*t._loaded) if t._loaded else ""))
+    print("{} ok, {} failed, {} slow{}{}".format(t.ok, t.failed, t.slow, " (STRICT_TIMING)" if STRICT_TIMING else "",
+                                                 ", dataset {}/ (asOf {})".format(*t._loaded) if t._loaded else ""))
     return 0 if t.failed == 0 and t.ok > 0 else 1
 
 

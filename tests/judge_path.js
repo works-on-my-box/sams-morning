@@ -6,7 +6,8 @@
 // After the Decide a second visitor opens the page: on one shared page (DEMO_SLOTS 0) he sees "Decided here ... ago ·
 // Start over"; with demo seats (DEMO_SLOTS above 0) he gets a seat of his own with nothing decided, and with every seat
 // taken a visitor gets the read-only page (the seats are freed at the end with the superuser login of a local install).
-// Exit code 0 only when every check is ok.
+// Exit code 0 only when every check is ok. The times are budgets for a four-core machine, apart from the checks: over a
+// budget a line says "slow", not a failure; STRICT_TIMING=1 makes them checks too (as ./test.sh does).
 "use strict";
 const path = require("path");
 const fs = require("fs");
@@ -15,11 +16,22 @@ try { pw = require("playwright"); } catch (e) { pw = require("playwright-core");
 
 const URL = process.argv[2] || "http://localhost:52773/holidayrush/";
 const OUT = process.argv[3] || ".";
-let ok = 0, failed = 0;
+const STRICT_TIMING = !["", "0", undefined].includes(process.env.STRICT_TIMING);
+// how long a step waits for its result before it fails: three times and more what it takes on a machine with two cores;
+// a Decide SCO closes late is decided by the keeper up to 60 s after it
+const CONFIRM_LIMIT_MS = 90000;
+let ok = 0, failed = 0, slow = 0;
 function check(name, expected, got) {
   const pass = JSON.stringify(expected) === JSON.stringify(got);
   if (pass) ok += 1; else failed += 1;
   console.log(pass ? "ok: " + name : "FAIL: " + name + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(got));
+}
+// a time apart from the result it belongs to (seconds, null: it never came) against its budget
+function timing(name, seconds, budget) {
+  const took = seconds === null ? "never" : seconds.toFixed(2) + " s";
+  if (seconds !== null && seconds <= budget) console.log("time: " + name + ": " + took + " (budget " + budget + " s)");
+  else if (STRICT_TIMING) { failed += 1; console.log("FAIL: " + name + ": " + took + ", budget " + budget + " s"); }
+  else { slow += 1; console.log("slow: " + name + ": " + took + " (budget " + budget + " s)"); }
 }
 
 (async () => {
@@ -69,7 +81,7 @@ function check(name, expected, got) {
   // 3. Decide: the row and the strip change at once; SCO's confirmation comes into the row; Issue in SCO is closed by sam
   const stripBefore = await page.textContent("#strip");
   t0 = Date.now();
-  const decide = await top().evaluate(r => new Promise(resolve => {
+  const decide = await top().evaluate((r, limit) => new Promise(resolve => {
     const start = performance.now();
     r.querySelector(".opt.recommended .decide").click();
     const row = () => document.querySelector(`#list .row[data-decision="${r.dataset.decision}"]`);
@@ -79,17 +91,19 @@ function check(name, expected, got) {
       if (s) { obs.disconnect(); resolve({ response, confirmMs: Math.round(performance.now() - start), confirm: s.textContent }); }
     });
     obs.observe(document.getElementById("list"), { childList: true, subtree: true });
-    setTimeout(() => { obs.disconnect(); resolve({ response, confirmMs: null }); }, 15000);
-  }));
+    setTimeout(() => { obs.disconnect(); resolve({ response, confirmMs: null }); }, limit);
+  }), CONFIRM_LIMIT_MS);
   times.decide = (Date.now() - t0) / 1000;
   const stripAfter = await page.textContent("#strip");
-  check("3. Decide: the row is deciding at once (under 0.3 s)", ["deciding", true], [decide.response.state, decide.response.ms < 300]);
-  check("3. SCO's confirmation in the row within 8 s", ["Closed in SCO · resolution user sam", true], [decide.confirm, decide.confirmMs !== null && decide.confirmMs <= 8000]);
+  check("3. Decide: the row is deciding at once", "deciding", decide.response.state);
+  timing("3. Decide: the row is deciding", decide.response.ms / 1000, 0.3);
+  check("3. SCO's confirmation in the row", "Closed in SCO · resolution user sam", decide.confirm);
+  timing("3. SCO's confirmation in the row", decide.confirmMs === null ? null : decide.confirmMs / 1000, 8);
   const without = s => Number((s.match(/without a decision: ([\d,]+)/) || [0, "-1"])[1].replace(/,/g, ""));
   check("3. baskets without a decision fall", true, without(stripAfter) < without(stripBefore));
   t0 = Date.now();
   await top().locator(".links a").click();
-  await top().locator("pre.sco").filter({ hasText: '"status"' }).waitFor({ timeout: 10000 });
+  await top().locator("pre.sco").filter({ hasText: '"status"' }).waitFor({ timeout: 30000 });
   times.issueInSco = (Date.now() - t0) / 1000;
   const sco = JSON.parse(await top().locator("pre.sco").textContent());
   check("3. Issue in SCO: closed, resolution user sam, the options of the analysis", ["closed", "sam", 3],
@@ -150,7 +164,7 @@ function check(name, expected, got) {
   t0 = Date.now();
   await page.click("#startOverButton");
   await page.waitForFunction(() => { const r = document.querySelector("#list .row");
-    return r && r.dataset.state === "open" && document.getElementById("startOverLine").hidden; }, null, { timeout: 30000 });
+    return r && r.dataset.state === "open" && document.getElementById("startOverLine").hidden; }, null, { timeout: 90000 });
   times.startOver = (Date.now() - t0) / 1000;
   check("Start over: the strip and the rule as they were", [stripBefore, "customer first"],
     [await page.textContent("#strip"), await page.evaluate(() => document.querySelector(".sw.on").textContent)]);
@@ -186,7 +200,7 @@ function check(name, expected, got) {
   }
   check("no error in the page", [], errors);
   console.log("times, s: " + JSON.stringify(times));
-  console.log(ok + " ok, " + failed + " failed");
+  console.log(ok + " ok, " + failed + " failed, " + slow + " slow" + (STRICT_TIMING ? " (STRICT_TIMING)" : ""));
   await browser.close();
   process.exit(failed === 0 && ok > 0 ? 0 : 1);
 })().catch(e => { console.error("FAIL: " + e.message); process.exit(1); });

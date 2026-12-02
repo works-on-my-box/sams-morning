@@ -16,8 +16,10 @@ from test_task4_dashboard_pdf import PDF, BI, bi_pivot, fetch, number, read_pdf,
 
 SHEET = "Holiday Rush/Monday sheet"
 NAME = "Monday sheet: "
-# the service HolidayRush.BI.SheetSync looks every 2 s; a Decide takes SCO about 5 s
+# the service HolidayRush.BI.SheetSync looks every 2 s; a Decide takes SCO about 5 s: the budget on a four-core machine
+# (t.timing); the check itself waits up to SYNC_LIMIT_S for the sheet to follow
 SYNC_S = 20
+SYNC_LIMIT_S = 90
 STATE = {"open": "Waiting for Sam", "decided": "Decided", "deciding": "Decided"}
 TYPES = {1: "Order now", 2: "Shipments that hold orders", 3: "Lots that will not ship", 4: "Store orders past due", 5: "Damp air"}
 
@@ -70,15 +72,17 @@ def sheet_tables(t, sam):
     return status, ctype, pages, sections(pages)
 
 
-def in_step(t, sam):
-    """(the page's list, the sheet's strip and issues by IRIS BI) once the sheet shows the page's strip, or after SYNC_S s."""
+def in_step(t, sam, decided=None):
+    """(the page's list, the sheet's strip and issues by IRIS BI) once the sheet shows the page's strip (and the decision
+    <decided> is decided on the page), or after SYNC_LIMIT_S s."""
     started = time.time()
     while True:
         page = t.get("/api/holidayrush/morning/decisions")
         strip = bi_pivot(t, "Holiday Rush/Decisions today.pivot")
         issues = bi_pivot(t, "Holiday Rush/Decisions as SCO issues.pivot")
-        if (page.get("state") == "ready" and rows_of(strip).get("Today") == strip_numbers(page["strip"]) and by_issues(issues) == expected_issues(page)) \
-                or time.time() - started > SYNC_S:
+        done = decided is None or any(r["decision"] == decided and r["state"] == "decided" for r in page["decisions"])
+        if (page.get("state") == "ready" and done and rows_of(strip).get("Today") == strip_numbers(page["strip"]) and by_issues(issues) == expected_issues(page)) \
+                or time.time() - started > SYNC_LIMIT_S:
             return page, time.time() - started
         time.sleep(0.5)
 
@@ -133,19 +137,21 @@ def run(t):
     before = by_issues(bi_pivot(t, "Holiday Rush/Decisions as SCO issues.pivot"))
     asked = time.time()
     status, body = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": row["issue"], "option": row["options"][0]["option"]})
-    page, _ = in_step(t, sam)
+    page, _ = in_step(t, sam, row["decision"])
     took = time.time() - asked
     _, _, _, tables = sheet_tables(t, sam)
     after = by_issues(tables.get("Decisions as SCO issues", [[""]]))
     key = ("All decisions", "Decided", sam[0])
-    t.check(NAME + "after one Decide by Sam ({}) the PDF shows one more decision decided by {} within {} s (took {:.1f} s)".format(row["decision"], sam[0], SYNC_S, took),
-            (200, before.get(key, 0) + 1, True), (status, after.get(key, 0), took <= SYNC_S))
+    # 200 once SCO has closed the issue, 202 when SCO closes it later than 25 s (the keeper then decides the row)
+    t.check(NAME + "after one Decide by Sam ({}) the PDF shows one more decision decided by {}".format(row["decision"], sam[0]),
+            (True, before.get(key, 0) + 1), (status in (200, 202), after.get(key, 0)))
+    t.timing(NAME + "after one Decide by Sam the PDF follows", took, SYNC_S)
     t.check(NAME + "after the Decide the strip of the PDF = the strip of the page", strip_numbers(page["strip"]), rows_of(tables.get("Decisions today")).get("Today"))
 
     # --- Sam's start over: every decision open again, the sheet with it
     t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
     started = time.time()
-    while time.time() - started < 30:
+    while time.time() - started < SYNC_LIMIT_S:
         page = t.get("/api/holidayrush/morning/decisions")
         if page.get("state") == "ready" and page["strip"]["made"] == 0 and all((r.get("analysis") or {}).get("status") == "workflow" for r in page["decisions"]):
             break

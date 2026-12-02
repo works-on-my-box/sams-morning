@@ -10,7 +10,8 @@
 /// GET /morning/issue/{uid} — the SCO answer for the issue of a decision, read only. POST /morning/start-over — Sam's
 /// start over: a request to the keeper of the state in the SCO production, 202 (HolidayRush_Decide). POST
 /// /morning/full-reset — every issue of the decisions closed, deleted and opened again (HolidayRush_Run, not Sam's).
-/// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's).
+/// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's). POST
+/// /morning/close-delay {"seconds": n} — for the checks: SCO's close of the next decided issue waits n s (HolidayRush_Run).
 /// POST /morning/seat — the visitor's demo seat when the app runs with DEMO_SLOTS above 0 (HolidayRush.Morning.Seats):
 /// {"mode": "seat"} with a cookie, {"mode": "readOnly"} when every seat is busy, {"mode": "shared"} without seats. With
 /// the cookie the decisions, Decide, the rules, the issue answer and Start over are those of the visitor's seat (another
@@ -49,6 +50,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/start-over" Method="POST" Call="MorningStartOver"/>
 <Route Url="/morning/full-reset" Method="POST" Call="MorningFullReset"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
+<Route Url="/morning/close-delay" Method="POST" Call="MorningCloseDelay"/>
 <Route Url="/morning/seat" Method="POST" Call="MorningSeat"/>
 <Route Url="/morning/seats" Method="GET" Call="MorningSeats"/>
 <Route Url="/morning/seats" Method="POST" Call="MorningSeatsManage"/>
@@ -239,7 +241,8 @@ ClassMethod MorningDecisions() As %Status
 /// POST /morning/decide, body {"issue": "<issue uid>", "option": "<option number>"} — Sam's choice for one decision:
 /// SCO workflow takes it, the analysis process closes the issue. 400 an issue that is not an issue uid or an option that
 /// is not an option of the issue's analysis (checked before SCO sees it), 403 without HolidayRush_Decide, 404 not a
-/// decision issue, 409 the issue does not wait for a decision.
+/// decision issue, 409 the issue does not wait for a decision or is being decided; 202 deciding when SCO has taken the
+/// choice and not closed the issue in 25 s (the list shows the row decided once SCO closes it, or the reason after 60 s).
 ClassMethod MorningDecide() As %Status
 {
     set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
@@ -306,6 +309,19 @@ ClassMethod MorningRefresh() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Refresh needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
     quit ..Reply(200, ##class(HolidayRush.Morning.Decisions).Refresh())
+}
+
+/// POST /morning/close-delay {"seconds": n} — for the checks of a Decide SCO closes late (HolidayRush_Run).
+ClassMethod MorningCloseDelay() As %Status
+{
+    set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
+    try {
+        set body = {}.%FromJSON(body)
+    } catch {
+        set body = ""
+    }
+    set answer = ##class(HolidayRush.Morning.Decisions).SetCloseDelay($select($isobject(body) && (body.%ClassName(1) = "%Library.DynamicObject"): body.seconds, 1: ""))
+    quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
 /// POST /morning/seat — the visitor's demo seat (HolidayRush.Morning.Seats.Take).
