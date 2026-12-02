@@ -32,7 +32,7 @@ from fractions import Fraction
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "tools"))
-from test_morning_numbers import Unit, day_no, day_str, nearest_rank, read_dataset, stamp  # noqa: E402
+from test_morning_numbers import DATA, Unit, day_no, day_str, nearest_rank, read_dataset, stamp  # noqa: E402
 
 SNAPSHOT, MONDAY, HORIZON = "2026-12-11", "2026-12-14", "2027-01-31"
 SCREEN = {"delay": "cautious", "partial": 1, "netting": "consume"}
@@ -591,7 +591,7 @@ def damp_goods(rows, as_of, min_days=21, location="LOC-WARE-001"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dataset", default=os.path.join(os.path.dirname(HERE), "dataset"))
+    ap.add_argument("--dataset", default=os.path.join(DATA, "dataset"))
     ap.add_argument("--monday", action="store_true")
     ap.add_argument("--key")
     a = ap.parse_args()

@@ -5,9 +5,16 @@ USER root
 RUN mkdir -p /opt/holidayrush && chown irisowner:irisowner /opt/holidayrush
 USER irisowner
 
+# the CrunchCo data (tools/fetch_dataset.py): the 17 files of the contest snapshot, each checked by its SHA-256, and
+# Monday 14 Dec built from them by the weekend replay and checked the same way; a file of dataset/ of the clone with the
+# right SHA-256 is used as it is, any other is downloaded from DATASET_URL (default: the contest template on GitHub)
+COPY --chown=irisowner:irisowner tools /opt/holidayrush/tools
+# dataset/ of the clone if there is one (with the file of sums, the COPY works without it too)
+COPY --chown=irisowner:irisowner tools/dataset.sha256 datase[t] /opt/holidayrush/dataset/
+ARG DATASET_URL=
+RUN python3 -B /opt/holidayrush/tools/fetch_dataset.py /opt/holidayrush
+
 COPY --chown=irisowner:irisowner src /opt/holidayrush/src
-COPY --chown=irisowner:irisowner dataset /opt/holidayrush/dataset
-COPY --chown=irisowner:irisowner dataset-monday /opt/holidayrush/dataset-monday
 COPY --chown=irisowner:irisowner data /opt/holidayrush/data
 COPY --chown=irisowner:irisowner iris.script /tmp/iris.script
 

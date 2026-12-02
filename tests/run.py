@@ -2,7 +2,8 @@
 
 A test file defines run(t) and reports each check with t.check or t.check_map:
   t.csv(name)        rows of <name> as dicts, from the dataset the app loaded: dataset-monday/ (Monday 14 Dec, the
-                     default) or dataset/ (the contest snapshot of Friday 11 Dec, DATASET=snapshot ./setup.sh)
+                     default) or dataset/ (the contest snapshot of Friday 11 Dec, DATASET=snapshot ./setup.sh), in the
+                     folder of test_morning_numbers.DATA (in ./test.sh: the copy the setup made in the image)
   t.as_of            the app's asOf, YYYY-MM-DD: 2026-12-14 on Monday, 2026-12-11 on the snapshot
   t.get(path)        JSON answer of GET <app><path> (user superuser, password SYS)
   t.call(path, auth=True, method="GET", body=None)   (HTTP status, JSON answer or text) of <method> <app><path>,
@@ -22,6 +23,8 @@ import sys
 import traceback
 import urllib.error
 import urllib.request
+
+from test_morning_numbers import DATA
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the web gateway of the compose project; README checks use the same paths on http://localhost:52773
@@ -48,7 +51,7 @@ class Checks:
         return self.loaded()[1]
 
     def csv(self, name):
-        with open(os.path.join(ROOT, self.loaded()[0], name), newline="", encoding="utf-8-sig") as f:
+        with open(os.path.join(DATA, self.loaded()[0], name), newline="", encoding="utf-8-sig") as f:
             return list(csv.DictReader(f))
 
     def get(self, path):

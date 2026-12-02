@@ -3,8 +3,9 @@
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
 /// KPI definitions, creates Sam's user and the web applications of his page, the API and IRIS BI, adds the humidity
 /// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the
-/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with the data
-/// and src/ (the Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml).
+/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with src/, tools/
+/// and the data (the Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml,
+/// where the data is fetched by the setup itself).
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
@@ -12,12 +13,18 @@ Class HolidayRush.Setup
 
 Parameter SAMPASSWORD = "holidayrush";
 
-ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
+ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As %Status
 {
     // the dataset: Monday 14 Dec (dataset-monday/: the contest snapshot after the weekend replay of
     // tools/weekend_replay.py) by default, the contest snapshot of Friday 11 Dec (dataset/) with DATASET=snapshot
     set dataset = $system.Util.GetEnviron("DATASET")
     if '$listfind($lb("", "monday", "snapshot"), dataset) write "DATASET must be monday or snapshot, not ", dataset, ! do $system.Process.Terminate(, 1)
+    // no data in root yet (the IPM install): fetched and checked as in the Docker build, a file of source (dataset/ of
+    // the folder the package is loaded from) with the right SHA-256 used as it is
+    if '##class(%File).DirectoryExists(root_"/dataset-monday") {
+        set failed = ..FetchData(root, source)
+        if failed '= "" write failed, ! quit $$$ERROR($$$GeneralError, failed)
+    }
     set ^HolidayRush("dataset") = $select(dataset = "snapshot": "snapshot", 1: "monday")
     // the folder of the page files and the saved forecasts after setup (DemoLogin, HolidayRush.Humidity.Feed)
     set ^HolidayRush("root") = root
@@ -43,6 +50,16 @@ ClassMethod Run(root As %String = "/opt/holidayrush") As %Status
     do ..OpenDecisions()
     do ..MondaySheet()
     quit $$$OK
+}
+
+/// The CrunchCo data into <var>root</var> by tools/fetch_dataset.py of root: the 17 files of the contest snapshot and
+/// Monday 14 Dec built from them, each checked by its SHA-256. Returns "" or the line that says what failed and what to do.
+ClassMethod FetchData(root As %String, source As %String = "") As %String [ Language = python ]
+{
+import os, sys
+sys.path.insert(0, os.path.join(root, "tools"))
+import fetch_dataset
+return fetch_dataset.fetch(root, source)
 }
 
 /// The Monday sheet (IRIS BI dashboard "Holiday Rush / Monday sheet"): the rows of the cube of the baskets at risk from

@@ -22,10 +22,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import monday_numbers  # noqa: E402
-from test_morning_numbers import GROUPS, STOCK_GROUPS, compute, read_dataset  # noqa: E402
+from test_morning_numbers import DATA, GROUPS, STOCK_GROUPS, compute, read_dataset  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SNAPSHOT_DIR, MONDAY_DIR = os.path.join(ROOT, "dataset"), os.path.join(ROOT, "dataset-monday")
+SNAPSHOT_DIR, MONDAY_DIR = os.path.join(DATA, "dataset"), os.path.join(DATA, "dataset-monday")
 NAME = "C4 page: "
 GROUP_KEYS = ("orders", "baskets", "stores", "usd")
 
@@ -93,7 +93,7 @@ def files_text(t, path):
 
 def run(t):
     dash = t.get("/api/holidayrush/dashboard")
-    folder = os.path.join(ROOT, t.loaded()[0])
+    folder = os.path.join(DATA, t.loaded()[0])
 
     # the data loaded: 17 files, their records, none rejected
     names = sorted(f for f in os.listdir(folder) if f.endswith(".csv"))

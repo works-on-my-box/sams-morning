@@ -56,10 +56,10 @@ def run(c, folder):
     again, _ = weekend_replay.replay(folder)
     c.check("replay: the same 17 files on a second run", {n: t.text() for n, t in tables.items()},
             {n: t.text() for n, t in again.items()})
-    if os.path.abspath(folder) == os.path.join(os.path.dirname(HERE), "dataset"):
+    if os.path.abspath(folder) == os.path.abspath(os.path.join(test_morning_numbers.DATA, "dataset")):
         files = {}
         for n in weekend_replay.FILES:
-            with open(os.path.join(os.path.dirname(HERE), "dataset-monday", n), "rb") as f:
+            with open(os.path.join(test_morning_numbers.DATA, "dataset-monday", n), "rb") as f:
                 files[n] = f.read()
         c.check("replay: dataset-monday/ is the replay of dataset/, byte for byte (files that differ)", [],
                 [n for n in weekend_replay.FILES if tables[n].text() != files[n]])
@@ -290,7 +290,7 @@ def run(c, folder):
 
 
 if __name__ == "__main__":
-    folder = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(HERE), "dataset")
+    folder = sys.argv[1] if len(sys.argv) > 1 else os.path.join(test_morning_numbers.DATA, "dataset")
     checks = Checks()
     run(checks, folder)
     print("{} ok, {} failed".format(checks.ok, checks.failed))

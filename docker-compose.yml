@@ -5,6 +5,8 @@ services:
       args:
         DEMO_LOGIN: ${DEMO_LOGIN:-1}
         DATASET: ${DATASET:-monday}
+        # where the 17 files of the contest snapshot are downloaded from (default: the contest template on GitHub)
+        DATASET_URL: ${DATASET_URL:-}
     hostname: sco
     environment:
       # minutes without a visitor's action after which Sam's page starts over by itself (0: never; the demo uses 10)

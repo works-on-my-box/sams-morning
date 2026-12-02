@@ -5,7 +5,8 @@ no order made late by the replay. The same checks on whichever dataset the app l
 import os
 
 import check_weekend_replay
+from test_morning_numbers import DATA
 
 
 def run(t):
-    check_weekend_replay.run(t, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dataset"))
+    check_weekend_replay.run(t, os.path.join(DATA, "dataset"))

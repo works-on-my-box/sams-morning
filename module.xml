@@ -17,11 +17,11 @@
       <!-- the app classes, compiled into the namespace the package is installed in (SC) -->
       <Resource Name="HolidayRush.PKG"/>
 
-      <!-- the files the app reads after setup (the page, the saved forecasts) and during it (the data, the KPIs):
-           the same folder as /opt/holidayrush in the Docker image, here in the manager directory -->
+      <!-- the files the app reads after setup (the page, the saved forecasts) and during it (the KPIs, the fetch of the
+           data): the same folder as /opt/holidayrush in the Docker image, here in the manager directory; the package
+           carries no data, the setup fetches it there (tools/fetch_dataset.py) -->
       <FileCopy Name="src/" Target="${mgrdir}holidayrush/src/"/>
-      <FileCopy Name="dataset/" Target="${mgrdir}holidayrush/dataset/"/>
-      <FileCopy Name="dataset-monday/" Target="${mgrdir}holidayrush/dataset-monday/"/>
+      <FileCopy Name="tools/" Target="${mgrdir}holidayrush/tools/"/>
       <FileCopy Name="data/" Target="${mgrdir}holidayrush/data/"/>
 
       <!-- before the app classes compile: the custom objects of the SCO data model (the humidity cubes are built on them) -->
@@ -32,10 +32,11 @@
       <Invoke Class="%SYSTEM.OBJ" Method="Load" Phase="Compile" When="After"><Arg>${root}src/bi/HolidayRushWarehouse.xml</Arg><Arg>ck</Arg></Invoke>
       <Invoke Class="%SYSTEM.OBJ" Method="Load" Phase="Compile" When="After"><Arg>${root}src/bi/HolidayRushMondaySheet.xml</Arg><Arg>ck</Arg></Invoke>
 
-      <!-- then the setup of the Docker image: the data of Monday 14 Dec, the cubes, the KPIs, Sam's user, the web
+      <!-- then the setup of the Docker image: the data of Monday 14 Dec (fetched and checked first; a file of dataset/
+           of the folder loaded from with the right SHA-256 is used as it is), the cubes, the KPIs, Sam's user, the web
            applications, the humidity feed and the analysis of Sam's decisions in the SCO production, the decisions of the
            day as SCO issues and the Monday sheet -->
-      <Invoke Class="HolidayRush.Setup" Method="Run" Phase="Configure" When="After"><Arg>${mgrdir}holidayrush</Arg></Invoke>
+      <Invoke Class="HolidayRush.Setup" Method="Run" Phase="Configure" When="After" CheckStatus="true"><Arg>${mgrdir}holidayrush</Arg><Arg>${root}dataset</Arg></Invoke>
 
       <!-- on uninstall, before the app classes go: the app's hosts leave the SCO production, so that none is left
            without its class; the data, the KPIs, the dashboards, Sam's user and the web applications stay -->

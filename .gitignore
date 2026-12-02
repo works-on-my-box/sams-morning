@@ -1,5 +1,8 @@
 sco-workbench/
 sco-ce-setup/
 webgateway/durable/
+# the CrunchCo data: fetched and checked by the setup (tools/fetch_dataset.py), not kept in the repository
+dataset/
+dataset-monday/
 .DS_Store
 __pycache__/

@@ -24,6 +24,10 @@ from collections import defaultdict
 from datetime import date
 from fractions import Fraction
 
+# the folder with the CSV files of both datasets (dataset/, dataset-monday/): DATA_DIR, else the copy the setup made in
+# the image (/opt/holidayrush, where ./test.sh runs), else the clone (after python3 tools/fetch_dataset.py .)
+DATA = os.environ.get("DATA_DIR") or ("/opt/holidayrush" if os.path.isdir("/opt/holidayrush/dataset")
+                                      else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 URL = "/api/holidayrush/morning/numbers?asOf={}&delay={}&partial={}&netting={}"
 # name, rules; the first set is the default one (delay=cautious, partial=1, netting=consume) and is checked in full
 RULE_SETS = [
@@ -474,7 +478,7 @@ def read_dataset(folder):
 
 
 if __name__ == "__main__":
-    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dataset")
+    folder = os.path.join(DATA, "dataset")
     rows = read_dataset(folder)
     started = time.time()
     for label, rules in RULE_SETS:
