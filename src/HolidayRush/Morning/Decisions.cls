@@ -1,5 +1,6 @@
 /// Sam's morning decisions as SCO issues. Refresh writes each decision the usable stock count finds into the SCO data
-/// model object MorningDecision, rebuilds its cube and runs the SCO KPI issue step for the KPI MorningDecisions: SCO
+/// model object MorningDecision, updates the facts of the decisions that changed in its cube and runs the SCO KPI issue
+/// step for the KPI MorningDecisions: SCO
 /// opens one issue for each decision, and SCO's issue analysis runs the KPI's analysis service, the business process
 /// HolidayRush.Morning.DecisionAnalysis, which puts the options with their effects into the issue analysis and waits
 /// for Sam's choice through SCO workflow. Decide sends Sam's choice to SCO (the same call as
@@ -72,7 +73,7 @@ ClassMethod SetPriority(value As %String, seat As %String = "") As %DynamicArray
 
 /// Finds the decisions on the count and runs the SCO KPI issue step: an issue for each new decision, the issue of a
 /// decision that is gone closed by SCO as no longer valid. An open issue without an analysis gets one.
-/// Returns {decisions, kpiIssues, analyses}.
+/// Returns {decisions, factsUpdated, kpiIssues, analyses}: factsUpdated, the decisions whose fact in the cube changed.
 ClassMethod Refresh() As %DynamicObject
 {
     // type 2 by the rule of the stake, for the first tier and the list: it depends on the data only, counted once a day
@@ -80,16 +81,19 @@ ClassMethod Refresh() As %DynamicObject
     set all = {}.%FromJSON(..Records(stakes)), records = all.records
     if stakes set ^HolidayRush("shipmentStakes", asOf) = all.shipmentStakes.%ToJSON()
     set ^HolidayRush("watch", asOf) = all.watch.%ToJSON()
-    // the records are written by this code only (embedded SQL): Sam himself has no SQL writes
-    set keys = "", error = ""
+    // the records are written by this code only (embedded SQL): Sam himself has no SQL writes; the IDs of the records
+    // that changed (new, other values, gone) go to the cube
+    set keys = "", error = "", changed = ""
     set iter = records.%GetIterator()
     while iter.%GetNext(, .f) {
         set uid = f.uid, type = f.type, object = f.objectType, id = f.objectId, label = f.label, baskets = f.baskets, basis = f.basis,
             deadline = $zdateh(f.deadline, 3), usd = f.usd
+        set was = ..Record(uid)
         &sql(INSERT OR UPDATE INTO SC_Data.MorningDecision (uid, decisionType, objectType, objectId, label, baskets, basis, deadline, usd, state)
             VALUES (:uid, :type, :object, :id, :label, :baskets, :basis, :deadline, :usd, 'decide'))
         if SQLCODE < 0 set error = "MorningDecision "_uid_": SQLCODE "_SQLCODE_" "_$get(%msg) quit
-        set keys = keys_$lb(f.uid)
+        set keys = keys_$lb(f.uid), now = ..Record(uid)
+        if now '= was set changed = changed_$lb($list(now))
     }
     if error '= "" quit {"error": (error)}
     &sql(DECLARE gone CURSOR FOR SELECT uid INTO :uid FROM SC_Data.MorningDecision WHERE state = 'decide')
@@ -104,12 +108,25 @@ ClassMethod Refresh() As %DynamicObject
     for i = 1:1:$listlength(old) {
         set uid = $list(old, i)
         &sql(UPDATE SC_Data.MorningDecision SET state = 'gone' WHERE uid = :uid)
+        set changed = changed_$lb($list(..Record(uid)))
     }
-    set sc = ##class(HolidayRush.Morning.ScoCalls).BuildCube()
+    // the cube of the KPI: the facts of these records only, one by one, never a build. SCO's task of every minute runs the
+    // KPI issue step on this cube, and a build empties the cube until it ends: the step then closes an open issue whose
+    // decision it does not find as no longer valid, and the next run deletes that issue and opens a new one
+    set sc = ##class(HolidayRush.Morning.ScoCalls).UpdateFacts(changed)
     if $$$ISERR(sc) quit {"error": ("cube MorningDecisionCube: "_$system.Status.GetErrorText(sc))}
     set out = ..OpenIssues()
-    set out.decisions = $listlength(keys)
+    set out.decisions = $listlength(keys), out.factsUpdated = $listlength(changed)
     quit out
+}
+
+/// A decision record as it is stored, $lb(ID, the fields Refresh writes), or "" when there is none.
+ClassMethod Record(uid As %String) As %List [ Private ]
+{
+    &sql(SELECT ID, decisionType, objectType, objectId, label, baskets, basis, deadline, usd, state
+        INTO :id, :type, :object, :objectId, :label, :baskets, :basis, :deadline, :usd, :state
+        FROM SC_Data.MorningDecision WHERE uid = :uid)
+    quit $select(SQLCODE = 0: $lb(id, type, object, objectId, label, baskets, basis, deadline, usd, state), 1: "")
 }
 
 /// The SCO KPI issue step for the decisions as they are (the same code as POST /api/SC/scbi/v1/kpiissues; SCO also runs

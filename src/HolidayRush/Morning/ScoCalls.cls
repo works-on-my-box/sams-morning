@@ -99,12 +99,18 @@ ClassMethod KpiStep() As %DynamicObject
     quit ..Leave(io, err, result)
 }
 
-/// Rebuilds the cube of the KPI MorningDecisions. Returns a status.
-ClassMethod BuildCube() As %Status
+/// Updates the facts of the decision records <var>ids</var> (a $list of their IDs) in the cube of the KPI
+/// MorningDecisions, one by one; the other facts stay as they are (the cube is not built again). Returns a status.
+ClassMethod UpdateFacts(ids As %List) As %Status
 {
     new $roles, %request, %response
-    set io = ..Enter(), err = "", result = ""
-    try { set result = ##class(%DeepSee.Utils).%BuildCube("MorningDecisionCube", 0, 0) } catch ex { set err = ex }
+    set io = ..Enter(), err = "", result = $$$OK
+    try {
+        for i = 1:1:$listlength(ids) {
+            set result = ##class(%DeepSee.Utils).%ProcessFact("MorningDecisionCube", $list(ids, i))
+            quit:$$$ISERR(result)
+        }
+    } catch ex { set err = ex }
     quit ..Leave(io, err, result)
 }
 

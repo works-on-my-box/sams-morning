@@ -16,8 +16,8 @@ effects; a change of the rule marks it at once, with no new analysis. Decide tak
 SCO takes the choice (about 5 s) the list shows the row as deciding and a second Decide gets 409.
 Sam's "Start over" is a request to the keeper of the state in the SCO production: what Sam decided is deleted and
 opened again by the SCO KPI issue step, open issues waiting for Sam stay, the rules go back to their defaults.
-The run begins with the full reset (superuser) and Sam's start over, decides as Sam, starts over 30 times in a row and
-starts over at the end.
+The run begins with the full reset (superuser) and Sam's start over, decides as Sam, starts over 30 times in a row,
+starts over at the end, then runs the count again with the same decisions.
 """
 import json
 import math
@@ -700,3 +700,16 @@ def run(t):
     # leave the decisions open, as after the install
     status, _, took, d = start_over(t, sam, len(wanted))
     t.check(NAME + "Sam's start over at the end: ready, every decision open", (202, True, 0), (status, took is not None, d.get("strip", {}).get("made")))
+
+    # a run with the same decisions leaves their facts in the cube of the KPI as they are: SCO's task of every minute runs
+    # the KPI issue step on that cube, and a cube built again is empty until the build ends - the step then closes an open
+    # issue whose decision it misses as no longer valid, and the next run deletes that issue and opens a new one
+    before = sorted((i.get("impactedObjectId"), i.get("uid")) for i in kpi_issues(t) if i.get("status") != "closed")
+    runs = []
+    for _ in range(3):
+        status, again = t.call("/api/holidayrush/morning/refresh", method="POST")
+        again = again if isinstance(again, dict) else {}
+        runs.append((status, again.get("factsUpdated"), (again.get("kpiIssues") or {}).get("newIssue")))
+    after = sorted((i.get("impactedObjectId"), i.get("uid")) for i in kpi_issues(t) if i.get("status") != "closed")
+    t.check(NAME + "three runs with the same decisions: no fact of the cube updated, no new issue, the same open issues",
+            ([(200, 0, 0)] * 3, before), (runs, after))
