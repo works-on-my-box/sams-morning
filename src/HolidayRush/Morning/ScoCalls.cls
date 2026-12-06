@@ -91,13 +91,12 @@ ClassMethod RunAnalysis(uid As %String) As %DynamicObject
 }
 
 /// The SCO KPI issue step for the KPI MorningDecisions (POST /api/SC/scbi/v1/kpiissues). SCO also runs it every minute,
-/// at second 0: this step waits outside that moment (HolidayRush.ScoMinute). <var>step</var>: {at, waited}, the time
-/// the step began (UTC) and the seconds it waited.
+/// at second 0: this step waits outside that moment and SCO's task (HolidayRush.ScoMinute). <var>step</var>: {at,
+/// waited, task, afterTask, taskWaited}, the time the step began (UTC), the seconds it waited and how it found SCO's task.
 ClassMethod KpiStep(Output step As %DynamicObject) As %DynamicObject
 {
     new $roles, %request, %response
-    set waited = ##class(HolidayRush.ScoMinute).Wait(2)
-    set step = {"at": (##class(HolidayRush.ScoMinute).Time()), "waited": (waited)}
+    set step = ##class(HolidayRush.ScoMinute).Step(2)
     set io = ..Enter(), err = "", result = ""
     try { set result = ##class(SC.Core.API.KPI.IssueApiImpl).UpdateKpiIssues({"kpi": (##class(HolidayRush.Morning.Decisions).#KPI)}) } catch ex { set err = ex }
     quit ..Leave(io, err, result)
@@ -105,7 +104,8 @@ ClassMethod KpiStep(Output step As %DynamicObject) As %DynamicObject
 
 /// Updates the facts of the decision records <var>ids</var> (a $list of their IDs) in the cube of the KPI
 /// MorningDecisions, one by one; the other facts stay as they are (the cube is not built again). A fact being updated is
-/// out of the cube for a moment: the updates wait outside the moment of SCO's own KPI issue step (HolidayRush.ScoMinute).
+/// out of the cube for a moment: the updates wait outside the moment of SCO's own KPI issue step and its task
+/// (HolidayRush.ScoMinute).
 /// Returns a status; <var>waited</var>: the seconds waited.
 ClassMethod UpdateFacts(ids As %List, Output waited As %Numeric) As %Status
 {

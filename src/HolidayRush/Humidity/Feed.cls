@@ -34,8 +34,9 @@ Parameter SAVEDURL = "http://weather:8080";
 
 /// One run of the feed from <var>source</var> (a saved answer file or an Open-Meteo forecast address; default: Source()),
 /// or of the live Open-Meteo forecast of today; the source of the run is kept in ^HolidayRush("weatherFile").
-/// <var>step</var>: {at, waited}, the time the cube builds and the KPI issue step began (UTC) and the seconds the run
-/// waited for them outside the moment of SCO's own KPI issue step.
+/// <var>step</var>: {at, waited, task, afterTask, taskWaited}, the time the cube builds and the KPI issue step began
+/// (UTC), the seconds the run waited for them outside the moment of SCO's own KPI issue step and its task, and how it
+/// found the task (HolidayRush.ScoMinute).
 ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0, source As %String = "", Output step As %DynamicObject) As %String
 {
     set coords = ""
@@ -44,9 +45,8 @@ ClassMethod Run(locationId As %String = {..#LOCATION}, live As %Boolean = 0, sou
     if 'live set:source="" source = ..Source() set ^HolidayRush("weatherFile") = source
     set loaded = ..Fetch(locationId, coords, $select(live: "", 1: source), ..#THRESHOLD, ##class(HolidayRush.AsOf).Date(), ..#REPLAYHOUR)
     // SCO's task of every minute runs the KPI issue step at second 0, also for WarehouseDampHours: the builds of its cubes
-    // and the step of Evaluate (about a second together) begin outside that moment (HolidayRush.ScoMinute)
-    set waited = ##class(HolidayRush.ScoMinute).Wait(4)
-    set step = {"at": (##class(HolidayRush.ScoMinute).Time()), "waited": (waited)}
+    // and the step of Evaluate (about a second together) begin outside that moment and SCO's task (HolidayRush.ScoMinute)
+    set step = ##class(HolidayRush.ScoMinute).Step(4)
     for cube = "HumidityCube", "HumidityDayCube" {
         set sc = ##class(%DeepSee.Utils).%BuildCube(cube, 0, 0)
         if $$$ISERR(sc) quit

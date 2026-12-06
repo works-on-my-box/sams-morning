@@ -16,7 +16,7 @@ from test_task4_dashboard_pdf import PDF, BI, bi_pivot, fetch, number, read_pdf,
 
 SHEET = "Holiday Rush/Monday sheet"
 NAME = "Monday sheet: "
-# the service HolidayRush.BI.SheetSync looks every 2 s; a Decide takes SCO about 5 s: the budget on a four-core machine
+# the service HolidayRush.BI.SheetSync looks every 2 s; a Decide takes SCO about 5 s: the budget on a two-core machine
 # (t.timing); the check itself waits up to SYNC_LIMIT_S for the sheet to follow
 SYNC_S = 20
 SYNC_LIMIT_S = 90

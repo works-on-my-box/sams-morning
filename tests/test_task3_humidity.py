@@ -22,8 +22,10 @@ KPI = "WarehouseDampHours"
 THRESHOLD = 90
 RUN = "/api/holidayrush/humidity/run"
 # SCO's own task runs the KPI issue step every minute, at second 0; the app's own step begins outside the seconds from
-# 2 before to 5 after (the humidity feed: from 4 before, its cube builds come first) - HolidayRush.ScoMinute
+# 2 before to 5 after (the humidity feed: from 4 before, its cube builds come first), and not while SCO's task
+# (SC_MasterTask) runs or 2 s after it ends: its end is in whole seconds, the step at least 3 of them later - HolidayRush.ScoMinute
 STEP_WINDOW = {"decisions": (58, 5), "humidity": (56, 5)}
+AFTER_TASK = 3
 
 
 def second_of_minute(at):
@@ -34,8 +36,10 @@ def second_of_minute(at):
 
 def kpi_step_faults(answers):
     """The app's own KPI issue steps in the answers of (path, HTTP status, answer) of its refresh, full reset and humidity
-    feed that began inside their window of SCO's minute, or whose answer has no kpiStep: [(path, step, at or 'no
-    kpiStep')]. A run of the feed that failed before its cube builds has no step."""
+    feed that began inside their window of SCO's minute, or while SCO's task ran or less than AFTER_TASK whole seconds
+    after its end, or whose answer has no kpiStep or does not say how it found the task: [(path, step, at or 'no
+    kpiStep')]. A run of the feed that failed before its cube builds has no step. A step that went because SCO's task ran
+    longer than the app waits for it (task: timeout) is not a fault: a note line says where and when."""
     faults = []
 
     def one(path, kind, answer):
@@ -46,6 +50,12 @@ def kpi_step_faults(answers):
         s, (before, after) = second_of_minute(step["at"]), STEP_WINDOW[kind]
         if s >= before or s < after:
             faults.append((path, kind, step["at"]))
+        task, gap = step.get("task"), step.get("afterTask")
+        if task == "timeout":
+            print("note: the KPI issue step of {} ({}) at {}: SCO's task ran longer than the app waits for it ({:g} s), "
+                  "the step went".format(path, kind, step["at"], step.get("taskWaited", 0)))
+        elif task not in ("idle", "waited") or not isinstance(gap, (int, float)) or gap < AFTER_TASK:
+            faults.append((path, kind, "{}: task {}, {} s after its end".format(step["at"], task, gap)))
 
     for path, status, answer in answers:
         if status != 200 or not isinstance(answer, dict):
@@ -179,6 +189,6 @@ def run(t):
              if isinstance(body, dict) else None))
 
     # SCO's own task runs the KPI issue step every minute at second 0: each run of the feed above began its cube builds
-    # and KPI issue step outside that moment, and so did the count of Sam's decisions of each replay
+    # and KPI issue step outside that moment and SCO's task, and so did the count of Sam's decisions of each replay
     t.check("task 3: every run of the feed: its cube builds and KPI issue step began outside SCO's minute (not from 56 s to 5 s), "
-            "the decisions of a replay too (not from 58 s to 5 s)", [], kpi_step_faults(runs))
+            "the decisions of a replay too (not from 58 s to 5 s), and not while SCO's task ran or 2 s after it", [], kpi_step_faults(runs))

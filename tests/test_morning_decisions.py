@@ -36,14 +36,15 @@ from test_task3_humidity import kpi_step_faults, second_of_minute  # noqa: E402
 KPI = "MorningDecisions"
 PROCESS = "HolidayRush.Morning.DecisionAnalysis"
 WINDOW = 7
-# the app's own KPI issue step waits outside the moment of SCO's own step, at second 0 of each minute (HolidayRush.ScoMinute):
-# up to 7 s more for a run or a start over (2 s before, 5 s after), 9 s for a run of the humidity feed (4 s before)
-STEP_WAIT_S = 7
-FEED_WAIT_S = 9
+# the app's own KPI issue step waits outside the moment of SCO's own step, at second 0 of each minute, and SCO's task
+# (HolidayRush.ScoMinute): up to 7 s more for a run or a start over by the clock (2 s before, 5 s after), 9 s for a run of
+# the humidity feed (4 s before), and up to 3 s more after the end of SCO's task
+STEP_WAIT_S = 10
+FEED_WAIT_S = 12
 READY_S = 5.0 + STEP_WAIT_S
 NAME = "C2 decisions: "
 # how long a check waits for the result before it fails: three times and more what the steps take on a machine with two
-# cores (the times themselves are budgets for four cores, checked apart: t.timing); a Decide SCO closes late is decided
+# cores (the times themselves are budgets for two cores, checked apart: t.timing); a Decide SCO closes late is decided
 # by the keeper up to 60 s after it
 READY_LIMIT_S = 90
 CONFIRM_LIMIT_S = 90
@@ -323,9 +324,18 @@ def run(t):
     wanted.update(damp_row(t.csv, as_of))
 
     # the full reset (superuser; for the install and this one check): every issue of the KPI closed, deleted and opened
-    # again with new analyses
+    # again with new analyses. SCO closes an issue in about 5 s, and its own task of a minute runs until the close it
+    # meets ends: the reset is sent so that its closes pass second 0 of a minute (seven open issues: from second 43 to
+    # second 18; up to a minute of waiting for the moment to send it; fewer than four: at once), and its KPI issue step
+    # waits for the end of SCO's task and 2 s after it (the check of every step, at the end)
+    n_open = len([i for i in kpi_issues(t) if i.get("status") != "closed"])
+    if n_open >= 4:
+        time.sleep((18 - 5 * n_open - time.time()) % 60)
     status, body = kpi_call(t, steps, "/api/holidayrush/morning/full-reset")
     t.check(NAME + "full reset (superuser)", 200, status)
+    reset_step = ((body.get("refresh") or {}).get("kpiStep") or {}) if isinstance(body, dict) else {}
+    t.timing(NAME + "the full reset sent for SCO's closes of its {} issues to pass second 0: its KPI issue step waited for SCO's task".format(n_open),
+             reset_step.get("taskWaited"), STEP_WAIT_S)
     started = time.time()
     while True:
         rows = {r["decision"]: r for r in decisions(t, sam)["decisions"]}
@@ -334,11 +344,12 @@ def run(t):
             break
         time.sleep(0.1)
     waited = time.time() - started
-    # SCO's queue runs one issue analysis a second (its "Run Issue Analysis", one at a time): N decisions opened together
-    # take about N s (5.58-6.1 s measured for six); after Sam's start over with one decision the budget is READY_S (below)
+    # SCO's queue runs one issue analysis at a time (its "Run Issue Analysis"): N decisions opened together take about N s
+    # on four cores (5.58-6.1 s measured for six), about 2 s each on two (11.28-13.05 s measured for seven); after Sam's
+    # start over with one decision the budget is READY_S (below)
     t.check(NAME + "after the full reset of {} decisions every analysis waits for Sam".format(len(wanted)), sorted(wanted), sorted(ready))
     t.timing(NAME + "after the full reset of {} decisions every analysis waits for Sam (SCO's queue: one a second)".format(len(wanted)),
-             waited if len(ready) == len(wanted) else None, len(wanted) + 4)
+             waited if len(ready) == len(wanted) else None, 3 * len(wanted))
 
     # the issues: opened by the SCO KPI issue step, one for each decision
     issues = [i for i in kpi_issues(t) if i.get("status") != "closed"]
@@ -618,8 +629,9 @@ def run(t):
         confirmed, _ = wait_decided(t, sam, [key], began)
         t.check(NAME + key + ": Sam decides option {}: 200 (or 202, SCO closing late), then the row is decided".format(option),
                 (True, True), (status in (200, 202), confirmed is not None))
+        # SCO closes an issue in steps of 5 s: 5.03 s, now and then 10.04 s
         t.timing(NAME + key + ": SCO confirms the choice (Decide's answer, seconds)",
-                 answer.get("seconds") if status == 200 and isinstance(answer, dict) else confirmed, 8)
+                 answer.get("seconds") if status == 200 and isinstance(answer, dict) else confirmed, 12)
         sco = sco_issue(t, uid)
         a = sco.get("latestAnalysis") or {}
         t.check(NAME + key + ": SCO issue closed by the workflow action, Sam as the resolution user",
@@ -658,7 +670,9 @@ def run(t):
             (202, True, sorted(decided), [], "customer first", 0),
             (status, took is not None, sorted(k for k in decided if now.get(k) not in (None, decided[k])),
              [x.get("uid") for x in kpi_issues(t) if x.get("uid") in decided.values()], d.get("priority"), d.get("strip", {}).get("made")))
-    t.timing(NAME + "Sam's start over after deciding every decision: ready", took, 10 + STEP_WAIT_S)
+    # every decision opens again with its analysis: the same queue as after the full reset (12.09-13.98 s measured on two
+    # cores for seven)
+    t.timing(NAME + "Sam's start over after deciding every decision: ready", took, 3 * len(wanted) + STEP_WAIT_S)
 
     # two Decides of different issues at once: both taken (200, or 202 when SCO closes later than 25 s) and both decided
     # (the time says whether SCO takes them side by side)
@@ -769,6 +783,8 @@ def run(t):
              "after second 5" if s is not None and 5 <= s < 58 else "at second {}".format(s), now))
     t.timing(NAME + "a run sent for its KPI issue step to begin at second 59: the step waited", step.get("waited"), STEP_WAIT_S)
 
-    # every refresh, full reset and run of the humidity feed of this file: its KPI issue step began outside SCO's minute
+    # every refresh, full reset and run of the humidity feed of this file: its KPI issue step began outside SCO's minute,
+    # and not while SCO's task ran or 2 s after it ended
     t.check(NAME + "every refresh, full reset and run of the humidity feed: the app's KPI issue step began outside SCO's minute "
-            "(not from 58 s to 5 s; the cube builds of the feed not from 56 s)", [], kpi_step_faults(steps))
+            "(not from 58 s to 5 s; the cube builds of the feed not from 56 s), and not while SCO's task ran or 2 s after it",
+            [], kpi_step_faults(steps))

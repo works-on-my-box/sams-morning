@@ -74,7 +74,8 @@ ClassMethod SetPriority(value As %String, seat As %String = "") As %DynamicArray
 /// Finds the decisions on the count and runs the SCO KPI issue step: an issue for each new decision, the issue of a
 /// decision that is gone closed by SCO as no longer valid. An open issue without an analysis gets one.
 /// Returns {decisions, factsUpdated, kpiIssues, kpiStep, analyses}: factsUpdated, the decisions whose fact in the cube
-/// changed; kpiStep, when the KPI issue step began and the seconds this run waited outside the moment of SCO's own step.
+/// changed; kpiStep, when the KPI issue step began and the seconds this run waited outside the moment of SCO's own step
+/// and its task (waited: the update of the facts and the step together; task, afterTask, taskWaited: of the step).
 ClassMethod Refresh() As %DynamicObject
 {
     // type 2 by the rule of the stake, for the first tier and the list: it depends on the data only, counted once a day
@@ -131,9 +132,10 @@ ClassMethod Record(uid As %String) As %List [ Private ]
 }
 
 /// The SCO KPI issue step for the decisions as they are (the same code as POST /api/SC/scbi/v1/kpiissues; SCO also runs
-/// it every minute, at second 0: the step waits outside that moment, HolidayRush.ScoMinute): an issue for each decision
-/// without an open one; then an analysis for each open issue without one. Returns {kpiIssues, kpiStep, analyses}:
-/// kpiStep {at, waited}, the time the step began (UTC) and the seconds it waited.
+/// it every minute, at second 0: the step waits outside that moment and SCO's task, HolidayRush.ScoMinute): an issue for
+/// each decision without an open one; then an analysis for each open issue without one. Returns {kpiIssues, kpiStep,
+/// analyses}: kpiStep {at, waited, task, afterTask, taskWaited}, the time the step began (UTC), the seconds it waited and
+/// how it found SCO's task.
 ClassMethod OpenIssues() As %DynamicObject
 {
     // a decision found again after it was gone (the damp day of a forecast that came back): the issue SCO closed as no

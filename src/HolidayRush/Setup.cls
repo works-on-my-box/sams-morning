@@ -100,7 +100,8 @@ ClassMethod WarmUp()
 ClassMethod OpenDecisions()
 {
     set result = ##class(HolidayRush.Morning.Decisions).Refresh()
-    write "Morning decisions: ", result.decisions, ", SCO KPI issues: ", $select($isobject(result.kpiIssues): result.kpiIssues.%ToJSON(), 1: result.%ToJSON()), !
+    write "Morning decisions: ", result.decisions, ", SCO KPI issues: ", $select($isobject(result.kpiIssues): result.kpiIssues.%ToJSON(), 1: result.%ToJSON()),
+        ", kpiStep: ", $select($isobject(result.kpiStep): result.kpiStep.%ToJSON(), 1: "none"), !
     write "Analyses waiting for Sam after ", ##class(HolidayRush.Morning.Decisions).WaitForAnalyses(), " s", !
 }
 
@@ -300,7 +301,8 @@ ClassMethod CreateModel(dir As %String)
 ClassMethod Weather(file As %String)
 {
     set ^HolidayRush("weatherDataset") = file, ^HolidayRush("weatherReplay") = ""
-    write "Humidity feed (", file, "): ", ##class(HolidayRush.Humidity.Feed).Run(, 0, file), !
+    set result = ##class(HolidayRush.Humidity.Feed).Run(, 0, file, .step)
+    write "Humidity feed (", file, "): ", result, ", kpiStep: ", $select($isobject($get(step)): step.%ToJSON(), 1: "none"), !
 }
 
 /// Takes the app's hosts out of the SCO production: the humidity feed, the analysis of Sam's decisions, its workflow
