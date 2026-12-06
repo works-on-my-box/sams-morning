@@ -346,14 +346,28 @@ def run(t):
             sorted(wanted), sorted(i.get("impactedObjectId") for i in issues))
     by_key = {i.get("impactedObjectId"): i for i in issues}
 
-    # Sam's start over is a request to the keeper of the state in the SCO production: 202 at once, Decide meanwhile 409;
-    # open issues whose analysis waits for Sam stay as they are
-    open_uids = sorted(i.get("uid") for i in issues)
-    asked = time.time()
-    status, body = t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
-    state = decisions(t, sam).get("state")
-    meanwhile = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
-    took, listed = wait_ready(t, sam, asked, len(wanted))
+    # Sam's start over is a request to the keeper of the state in the SCO production: 202 at once, and a Decide while the
+    # keeper says resetting gets 409; open issues whose analysis waits for Sam stay as they are. The Decide goes only
+    # while the list says resetting. With every decision open the keeper ends a start over in well under a second,
+    # sometimes between the list and the Decide: the Decide then comes to a page that is ready and takes the issue (200),
+    # Sam's start over opens that decision again and the scenario runs again, up to five times. A start over that lets a
+    # Decide through lets it through every time: the check then fails
+    for attempt in range(1, 6):
+        open_uids = sorted(i.get("uid") for i in kpi_issues(t) if i.get("status") != "closed")
+        asked = time.time()
+        status, body = t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
+        state = decisions(t, sam).get("state")
+        meanwhile = None
+        if state == "resetting":
+            meanwhile = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
+        if meanwhile not in (None, 200, 202) or attempt == 5:
+            took, listed = wait_ready(t, sam, asked, len(wanted))
+            break
+        print("note: {}the keeper had ended Sam's start over before {} came; Sam starts over and the scenario runs again (attempt {} of 5)".format(
+            NAME, "the list" if meanwhile is None else "the Decide (it took the issue: {})".format(meanwhile), attempt + 1))
+        start_over(t, sam, len(wanted))
+    issues = [i for i in kpi_issues(t) if i.get("status") != "closed"]
+    by_key = {i.get("impactedObjectId"): i for i in issues}
     t.check(NAME + "Sam's start over: 202 resetting, Decide meanwhile 409, ready, the open issues waiting for Sam kept",
             (202, "resetting", "resetting", 409, True, open_uids),
             (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None,
