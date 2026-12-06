@@ -17,7 +17,8 @@ SCO takes the choice (about 5 s) the list shows the row as deciding and a second
 Sam's "Start over" is a request to the keeper of the state in the SCO production: what Sam decided is deleted and
 opened again by the SCO KPI issue step, open issues waiting for Sam stay, the rules go back to their defaults.
 The run begins with the full reset (superuser) and Sam's start over, decides as Sam, starts over 30 times in a row,
-starts over at the end, then runs the count again with the same decisions.
+starts over at the end, then runs the count again with the same decisions, the last time sent for its KPI issue step to
+begin at second 59, next to SCO's own step at second 0 of each minute: the app's step waits until second 5.
 """
 import json
 import math
@@ -30,11 +31,16 @@ from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_morning_numbers import compute, sam_login  # noqa: E402
+from test_task3_humidity import kpi_step_faults, second_of_minute  # noqa: E402
 
 KPI = "MorningDecisions"
 PROCESS = "HolidayRush.Morning.DecisionAnalysis"
 WINDOW = 7
-READY_S = 5.0
+# the app's own KPI issue step waits outside the moment of SCO's own step, at second 0 of each minute (HolidayRush.ScoMinute):
+# up to 7 s more for a run or a start over (2 s before, 5 s after), 9 s for a run of the humidity feed (4 s before)
+STEP_WAIT_S = 7
+FEED_WAIT_S = 9
+READY_S = 5.0 + STEP_WAIT_S
 NAME = "C2 decisions: "
 # how long a check waits for the result before it fails: three times and more what the steps take on a machine with two
 # cores (the times themselves are budgets for four cores, checked apart: t.timing); a Decide SCO closes late is decided
@@ -285,6 +291,14 @@ def wait_decided(t, auth, keys, since):
         time.sleep(0.2)
 
 
+def kpi_call(t, steps, path):
+    """POST <path> as superuser (the refresh, the full reset, the humidity feed): (status, answer), kept in <steps> for
+    the check of the app's own KPI issue steps."""
+    status, body = t.call(path, method="POST")
+    steps.append((path, status, body))
+    return status, body
+
+
 def start_over(t, auth, n):
     """Sam's start over through the keeper of the state: (status, answer, seconds until ready or None, the list)."""
     asked = time.time()
@@ -296,6 +310,8 @@ def start_over(t, auth, n):
 def run(t):
     sam = sam_login(t)
     as_of = t.as_of
+    # the answers of the refresh, the full reset and the humidity feed: each says when its KPI issue step began
+    steps = []
     count = compute(t.csv, as_of=as_of)
     wanted = {k: dict(f, usd=0) for k, f in count["findings"].items() if f["type"] == 1 and f["baskets"] > 0}
     rows3 = lot_rows(count, as_of)
@@ -303,12 +319,12 @@ def run(t):
     if "4-pastDue" in count["findings"]:
         wanted["4-pastDue"] = count["findings"]["4-pastDue"]
     # the forecast of the dataset is the humidity feed's source (a test before may have left another one)
-    t.call("/api/holidayrush/humidity/run?replay=dataset", method="POST")
+    kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=dataset")
     wanted.update(damp_row(t.csv, as_of))
 
     # the full reset (superuser; for the install and this one check): every issue of the KPI closed, deleted and opened
     # again with new analyses
-    status, body = t.call("/api/holidayrush/morning/full-reset", method="POST")
+    status, body = kpi_call(t, steps, "/api/holidayrush/morning/full-reset")
     t.check(NAME + "full reset (superuser)", 200, status)
     started = time.time()
     while True:
@@ -342,7 +358,7 @@ def run(t):
             (202, "resetting", "resetting", 409, True, open_uids),
             (status, body.get("state") if isinstance(body, dict) else None, state, meanwhile, took is not None,
              sorted(r.get("issue") for r in listed["decisions"])))
-    t.timing(NAME + "Sam's start over with every decision open: ready", took, 10)
+    t.timing(NAME + "Sam's start over with every decision open: ready", took, 10 + STEP_WAIT_S)
 
     # the list: the biggest decision due by the Sunday of the screen's week first (baskets, then dollars), then the rest by
     # their last day (the deadline, or today when it is past), baskets, then dollars (none for the plan)
@@ -523,7 +539,7 @@ def run(t):
                 (status, mine.get("uid") if isinstance(mine, dict) else None, ((mine.get("latestAnalysis") or {}) if isinstance(mine, dict) else {}).get("status")))
 
         # a repeated run opens no second issue
-        status, again = t.call("/api/holidayrush/morning/refresh", method="POST")
+        status, again = kpi_call(t, steps, "/api/holidayrush/morning/refresh")
         kpi = again.get("kpiIssues", {}) if isinstance(again, dict) else {}
         t.check(NAME + key + ": repeated run: no new issue, the same one kept", (200, 0, [uid]),
                 (status, kpi.get("newIssue"), [x.get("uid") for x in kpi_issues(t) if x.get("impactedObjectId") == key]))
@@ -612,7 +628,7 @@ def run(t):
                 (row.get("state"), (row.get("decided") or {}).get("option"), (row.get("decided") or {}).get("user")))
         status, _ = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})
         t.check(NAME + key + ": a decided issue takes no second choice: 409", 409, status)
-        status, again = t.call("/api/holidayrush/morning/refresh", method="POST")
+        status, again = kpi_call(t, steps, "/api/holidayrush/morning/refresh")
         kpi = again.get("kpiIssues", {}) if isinstance(again, dict) else {}
         t.check(NAME + key + ": run after the decision: no new issue, the decided one stays closed", (0, [(uid, "closed")]),
                 (kpi.get("newIssue"), [(x.get("uid"), x.get("status")) for x in kpi_issues(t) if x.get("impactedObjectId") == key]))
@@ -628,7 +644,7 @@ def run(t):
             (202, True, sorted(decided), [], "customer first", 0),
             (status, took is not None, sorted(k for k in decided if now.get(k) not in (None, decided[k])),
              [x.get("uid") for x in kpi_issues(t) if x.get("uid") in decided.values()], d.get("priority"), d.get("strip", {}).get("made")))
-    t.timing(NAME + "Sam's start over after deciding every decision: ready", took, 10)
+    t.timing(NAME + "Sam's start over after deciding every decision: ready", took, 10 + STEP_WAIT_S)
 
     # two Decides of different issues at once: both taken (200, or 202 when SCO closes later than 25 s) and both decided
     # (the time says whether SCO takes them side by side)
@@ -650,8 +666,8 @@ def run(t):
         t.timing(NAME + "two Decides of different issues at once: both confirmed", both_s, 16)
         start_over(t, sam, len(wanted))
 
-    # 30 start overs in a row, Sam deciding the top decision before every tenth: each ready within 10 s, never two open
-    # issues for one decision (SCO's task of every minute may run the KPI issue step at the same moment as the keeper)
+    # 30 start overs in a row, Sam deciding the top decision before every tenth: each ready within 10 s (and the wait for
+    # SCO's own KPI issue step), never two open issues for one decision
     took_all, after_one, doubles = [], [], []
     for k in range(30):
         if k % 10 == 0 and wanted:
@@ -667,7 +683,7 @@ def run(t):
             doubles.append(k)
     t.check(NAME + "30 start overs in a row (a decision before every tenth): all ready, one open issue for each decision every time",
             (30, []), (sum(1 for x in took_all if x is not None), doubles))
-    t.timing(NAME + "30 start overs in a row: the slowest ready", None if None in took_all else max(took_all), 10)
+    t.timing(NAME + "30 start overs in a row: the slowest ready", None if None in took_all else max(took_all), 10 + STEP_WAIT_S)
     t.timing(NAME + "Sam's start over after one decision: its new analysis waits for Sam (the slowest of three)",
              None if None in after_one or not after_one else max(after_one), READY_S)
 
@@ -676,25 +692,25 @@ def run(t):
     damp = [k for k in wanted if k.startswith("5-")]
     if damp:
         uid5 = {r["decision"]: r.get("issue") for r in decisions(t, sam)["decisions"]}.get(damp[0])
-        status, _ = t.call("/api/holidayrush/humidity/run?replay=dry", method="POST")
-        rows_now = [r["decision"] for r in decisions(t, sam)["decisions"]]
+        status, _ = kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=dry")
+        rows_now =[r["decision"] for r in decisions(t, sam)["decisions"]]
         closed = [(x.get("status"), x.get("resolutionType")) for x in kpi_issues(t) if x.get("uid") == uid5]
         _, damp_issues = t.call("/api/SC/scdata/v1/issues?triggerObjectId=WarehouseDampHours")
         t.check(NAME + damp[0] + ": dry forecast: the damp-air row goes, SCO closes its issue as no longer valid, no open issue of task 3",
                 (200, False, [("closed", "noLongerValid")], []),
                 (status, damp[0] in rows_now, closed, [x.get("uid") for x in (damp_issues if isinstance(damp_issues, list) else []) if x.get("status") != "closed"]))
         asked = time.time()
-        status, _ = t.call("/api/holidayrush/humidity/run?replay=sample", method="POST")
+        status, _ = kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=sample")
         took, d = wait_ready(t, sam, asked, len(wanted))
         open5 = [x.get("uid") for x in kpi_issues(t) if x.get("impactedObjectId") == damp[0] and x.get("status") != "closed"]
         t.check(NAME + damp[0] + ": the sample again: the row is back, one open issue for it, its analysis waits for Sam",
                 (200, True, 1, True), (status, damp[0] in [r["decision"] for r in d["decisions"]], len(open5), took is not None))
-        t.timing(NAME + damp[0] + ": the sample again: its analysis waits for Sam", took, 10)
+        t.timing(NAME + damp[0] + ": the sample again: its analysis waits for Sam", took, 10 + FEED_WAIT_S)
         before = sorted((r["decision"], r.get("issue"), r.get("state")) for r in d["decisions"])
-        t.call("/api/holidayrush/humidity/run", method="POST")
+        kpi_call(t, steps, "/api/holidayrush/humidity/run")
         after = sorted((r["decision"], r.get("issue"), r.get("state")) for r in decisions(t, sam)["decisions"])
         t.check(NAME + "a live run of the humidity feed does not change the list", before, after)
-        t.call("/api/holidayrush/humidity/run?replay=dataset", method="POST")
+        kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=dataset")
     t.check(NAME + "Sam cannot run the humidity feed: 403", 403, t.call("/api/holidayrush/humidity/run?replay=sample", auth=sam, method="POST")[0])
 
     # leave the decisions open, as after the install
@@ -705,11 +721,40 @@ def run(t):
     # the KPI issue step on that cube, and a cube built again is empty until the build ends - the step then closes an open
     # issue whose decision it misses as no longer valid, and the next run deletes that issue and opens a new one
     before = sorted((i.get("impactedObjectId"), i.get("uid")) for i in kpi_issues(t) if i.get("status") != "closed")
-    runs = []
+    runs, delays = [], []
     for _ in range(3):
-        status, again = t.call("/api/holidayrush/morning/refresh", method="POST")
+        sent = time.time()
+        status, again = kpi_call(t, steps, "/api/holidayrush/morning/refresh")
         again = again if isinstance(again, dict) else {}
         runs.append((status, again.get("factsUpdated"), (again.get("kpiIssues") or {}).get("newIssue")))
+        step = again.get("kpiStep") or {}
+        if step.get("at") and step.get("waited") == 0:
+            # the delay from sending a run to its KPI issue step, when the step did not wait
+            delays.append((second_of_minute(step["at"]) - sent) % 60)
     after = sorted((i.get("impactedObjectId"), i.get("uid")) for i in kpi_issues(t) if i.get("status") != "closed")
     t.check(NAME + "three runs with the same decisions: no fact of the cube updated, no new issue, the same open issues",
             ([(200, 0, 0)] * 3, before), (runs, after))
+
+    # SCO's own task runs the KPI issue step every minute at second 0; two KPI issue steps at the same moment close valid
+    # issues as no longer valid. A run sent so that its KPI issue step would begin at second 59 waits until second 5 of
+    # the next minute (up to a minute of waiting for the moment to send it)
+    delay = sorted(delays)[len(delays) // 2]
+    aim = (time.time() + delay) // 60 * 60 + 59.0 - delay
+    if aim < time.time() + 1:
+        aim += 60
+    time.sleep(aim - time.time())
+    status, again = kpi_call(t, steps, "/api/holidayrush/morning/refresh")
+    again = again if isinstance(again, dict) else {}
+    step = again.get("kpiStep") or {}
+    s = second_of_minute(step["at"]) if step.get("at") else None
+    now = sorted((i.get("impactedObjectId"), i.get("uid")) for i in kpi_issues(t) if i.get("status") != "closed")
+    t.check(NAME + "a run sent for its KPI issue step to begin at second 59: the step begins after second 5 of the next minute, "
+            "no fact of the cube updated, no new issue, the same open issues",
+            (200, 0, 0, "after second 5", after),
+            (status, again.get("factsUpdated"), (again.get("kpiIssues") or {}).get("newIssue"),
+             "after second 5" if s is not None and 5 <= s < 58 else "at second {}".format(s), now))
+    t.timing(NAME + "a run sent for its KPI issue step to begin at second 59: the step waited", step.get("waited"), STEP_WAIT_S)
+
+    # every refresh, full reset and run of the humidity feed of this file: its KPI issue step began outside SCO's minute
+    t.check(NAME + "every refresh, full reset and run of the humidity feed: the app's KPI issue step began outside SCO's minute "
+            "(not from 58 s to 5 s; the cube builds of the feed not from 56 s)", [], kpi_step_faults(steps))

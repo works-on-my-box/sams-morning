@@ -110,7 +110,9 @@ ClassMethod NextLot() As %Status
 /// damp-air row comes and goes with it); 409 while Sam's page starts over. Without replay, one run of the live
 /// Open-Meteo forecast of today: the source stays, the decisions are not counted again, and the hourly service asks the
 /// source again. Returns the result, the source, the WeatherUrl, the open humidity issues (one per very damp forecast
-/// day, raised by the SCO KPI issue step) and the state and last run of the feed's host in the SCO production.
+/// day, raised by the SCO KPI issue step), kpiStep (when the cube builds and the KPI issue step began, the seconds
+/// waited outside the moment of SCO's own step: HolidayRush.ScoMinute) and the state and last run of the feed's host in
+/// the SCO production.
 ClassMethod RunHumidity() As %Status
 {
     if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Running the humidity feed needs the resource HolidayRush_Run (superuser has it; Sam reads only)"})
@@ -119,7 +121,7 @@ ClassMethod RunHumidity() As %Status
     if (replay '= "") && (##class(HolidayRush.Morning.Keeper).State() = "resetting") quit ..Reply(409, {"error": "Sam's page is starting over", "state": "resetting"})
     if replay '= "" set ^HolidayRush("weatherReplay") = $case(replay, "dataset": "", : replay)
     try {
-        set result = ##class(HolidayRush.Humidity.Feed).Run(, replay = "")
+        set result = ##class(HolidayRush.Humidity.Feed).Run(, replay = "", , .step)
     } catch ex {
         set result = "failed: "_ex.DisplayString()
     }
@@ -140,6 +142,8 @@ ClassMethod RunHumidity() As %Status
     set last = $get(^HolidayRush("weatherService"))
     if last '= "" set service.lastRun = {"timeUtc": ($list(last, 1)), "source": ($list(last, 2)), "result": ($list(last, 3))}
     set out = {"result": (result), "source": ($get(^HolidayRush("weatherFile"))), "weatherUrl": (##class(HolidayRush.Humidity.Feed).Url()), "openHumidityIssues": (issues), "service": (service)}
+    // when the cube builds and the KPI issue step of the run began, and the seconds it waited for SCO's own step
+    if $isobject($get(step)) set out.kpiStep = step
     if replay '= "" set out.decisions = ##class(HolidayRush.Morning.Decisions).Refresh()
     quit ..Reply(200, out)
 }

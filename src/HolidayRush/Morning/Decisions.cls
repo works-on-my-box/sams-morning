@@ -73,7 +73,8 @@ ClassMethod SetPriority(value As %String, seat As %String = "") As %DynamicArray
 
 /// Finds the decisions on the count and runs the SCO KPI issue step: an issue for each new decision, the issue of a
 /// decision that is gone closed by SCO as no longer valid. An open issue without an analysis gets one.
-/// Returns {decisions, factsUpdated, kpiIssues, analyses}: factsUpdated, the decisions whose fact in the cube changed.
+/// Returns {decisions, factsUpdated, kpiIssues, kpiStep, analyses}: factsUpdated, the decisions whose fact in the cube
+/// changed; kpiStep, when the KPI issue step began and the seconds this run waited outside the moment of SCO's own step.
 ClassMethod Refresh() As %DynamicObject
 {
     // type 2 by the rule of the stake, for the first tier and the list: it depends on the data only, counted once a day
@@ -113,10 +114,10 @@ ClassMethod Refresh() As %DynamicObject
     // the cube of the KPI: the facts of these records only, one by one, never a build. SCO's task of every minute runs the
     // KPI issue step on this cube, and a build empties the cube until it ends: the step then closes an open issue whose
     // decision it does not find as no longer valid, and the next run deletes that issue and opens a new one
-    set sc = ##class(HolidayRush.Morning.ScoCalls).UpdateFacts(changed)
+    set sc = ##class(HolidayRush.Morning.ScoCalls).UpdateFacts(changed, .waited)
     if $$$ISERR(sc) quit {"error": ("cube MorningDecisionCube: "_$system.Status.GetErrorText(sc))}
     set out = ..OpenIssues()
-    set out.decisions = $listlength(keys), out.factsUpdated = $listlength(changed)
+    set out.decisions = $listlength(keys), out.factsUpdated = $listlength(changed), out.kpiStep.waited = out.kpiStep.waited + waited
     quit out
 }
 
@@ -130,8 +131,9 @@ ClassMethod Record(uid As %String) As %List [ Private ]
 }
 
 /// The SCO KPI issue step for the decisions as they are (the same code as POST /api/SC/scbi/v1/kpiissues; SCO also runs
-/// it every minute): an issue for each decision without an open one; then an analysis for each open issue without one.
-/// Returns {kpiIssues, analyses}.
+/// it every minute, at second 0: the step waits outside that moment, HolidayRush.ScoMinute): an issue for each decision
+/// without an open one; then an analysis for each open issue without one. Returns {kpiIssues, kpiStep, analyses}:
+/// kpiStep {at, waited}, the time the step began (UTC) and the seconds it waited.
 ClassMethod OpenIssues() As %DynamicObject
 {
     // a decision found again after it was gone (the damp day of a forecast that came back): the issue SCO closed as no
@@ -140,8 +142,8 @@ ClassMethod OpenIssues() As %DynamicObject
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT i.uid FROM SC_Data.Issue i JOIN SC_Data.MorningDecision d ON d.uid = i.impactedObjectId"
         _" WHERE i.triggerType = 'KPI' AND i.triggerObjectId = ? AND i.status = 'closed' AND i.resolutionType = 'noLongerValid' AND d.state = 'decide'", kpi)
     while rs.%Next() { do ##class(HolidayRush.Morning.ScoCalls).Delete(rs.uid) }
-    set update = ##class(HolidayRush.Morning.ScoCalls).KpiStep()
-    set out = {"kpiIssues": (update), "analyses": []}
+    set update = ##class(HolidayRush.Morning.ScoCalls).KpiStep(.step)
+    set out = {"kpiIssues": (update), "kpiStep": (step), "analyses": []}
     // the issue analysis: SCO's own task (every minute) runs the KPI's analysis service for the issues it opens itself;
     // an issue opened here, or one whose analysis failed, gets one now (the analysis process writes the text of the
     // issue: Refresh does not save issues, so it cannot undo what the process saved)
