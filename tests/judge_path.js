@@ -6,7 +6,7 @@
 // After the Decide a second visitor opens the page: on one shared page (DEMO_SLOTS 0) he sees "Decided here ... ago ·
 // Start over"; with demo seats (DEMO_SLOTS above 0) he gets a seat of his own with nothing decided, and with every seat
 // taken a visitor gets the read-only page (the seats are freed at the end with the superuser login of a local install).
-// Exit code 0 only when every check is ok. The times are budgets for a four-core machine, apart from the checks: over a
+// Exit code 0 only when every check is ok. The times are budgets for a two-core machine, apart from the checks: over a
 // budget a line says "slow", not a failure; STRICT_TIMING=1 makes them checks too (as ./test.sh does).
 "use strict";
 const path = require("path");
@@ -98,7 +98,8 @@ function timing(name, seconds, budget) {
   check("3. Decide: the row is deciding at once", "deciding", decide.response.state);
   timing("3. Decide: the row is deciding", decide.response.ms / 1000, 0.3);
   check("3. SCO's confirmation in the row", "Closed in SCO · resolution user sam", decide.confirm);
-  timing("3. SCO's confirmation in the row", decide.confirmMs === null ? null : decide.confirmMs / 1000, 8);
+  // SCO closes an issue in steps of 5 s: 5.03 s, now and then 10.04 s
+  timing("3. SCO's confirmation in the row", decide.confirmMs === null ? null : decide.confirmMs / 1000, 12);
   const without = s => Number((s.match(/without a decision: ([\d,]+)/) || [0, "-1"])[1].replace(/,/g, ""));
   check("3. baskets without a decision fall", true, without(stripAfter) < without(stripBefore));
   t0 = Date.now();
