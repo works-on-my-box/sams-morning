@@ -91,7 +91,7 @@ ClassMethod Widget(w As %DeepSee.Dashboard.Widget) As %DynamicObject
             set out.table = ..KpiTable($extract(source, 1, *-4), w)
         }
     } catch ex {
-        set out.note = "Could not read "_source_": "_ex.DisplayString()
+        set out.note = "Could not read "_source_": "_##class(HolidayRush.Api.Rest).Internal("PdfWidget", ex.DisplayString())
     }
     quit out
 }

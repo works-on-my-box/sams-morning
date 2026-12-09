@@ -95,7 +95,7 @@ ClassMethod NextLot() As %Status
     for i = 1:1:args set skipArgs = skipArgs + 1, skipArgs(skipArgs) = args(i)
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT SUM(CASE WHEN expirationDate < ? THEN 1 ELSE 0 END) AS expired,"
         _" SUM(CASE WHEN expirationDate >= ? AND expirationDate < ? THEN 1 ELSE 0 END) AS tooSoon"_where, skipArgs...)
-    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
+    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (..Internal("NextLot", rs.%Message))})
     do rs.%Next()
     set skipped = {"expired": (+rs.expired), "tooSoonToShip": (+rs.tooSoon)}
 
@@ -103,7 +103,7 @@ ClassMethod NextLot() As %Status
     set args = args + 1, args(args) = cutoff
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT TOP 1 %EXACT(uid) AS uid, siteLocationId, quantity, quantityUom, expirationDate"
         _where_" AND expirationDate >= ? ORDER BY expirationDate, %EXACT(uid)", args...)
-    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
+    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (..Internal("NextLot", rs.%Message))})
     if 'rs.%Next() {
         set answer.reason = "noLotToShip"
         set answer.error = "No in-stock lot of "_item_" expires on or after "_answer.shipByCutoff_" (asOf + minDays days)"
@@ -197,7 +197,7 @@ ClassMethod Dashboard() As %Status
         _" SUM(CASE WHEN i.expirationDate >= ? AND i.expirationDate < ? THEN i.quantity ELSE 0 END) AS tooSoon"
         _" FROM SC_Data.ProductInventory i LEFT JOIN SC_Data.Product p ON p.uid = i.productId"
         _" WHERE i.quantity > 0 GROUP BY i.productId, %EXACT(p.name) ORDER BY i.productId", cutoff, asOfTs, asOfTs, cutoff)
-    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
+    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (..Internal("Dashboard", rs.%Message))})
     while rs.%Next() {
         do lots.%Push({"item": (rs.productId), "name": (rs.name), "nextGoodLotExpires": (rs.nextGood), "unitsExpired": (+rs.expired), "unitsTooSoonToShip": (+rs.tooSoon)})
     }
@@ -205,7 +205,7 @@ ClassMethod Dashboard() As %Status
     // open humidity issues, one per very damp forecast day (SCO KPI issue step); severity 1 is the most critical
     set issues = []
     set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT uid, description, severity, impactedObjectId FROM SC_Data.Issue WHERE status = 'open' AND issueCategory = 'Humidity' ORDER BY impactedObjectId")
-    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (rs.%Message)})
+    if rs.%SQLCODE < 0 quit ..Reply(500, {"error": (..Internal("Dashboard", rs.%Message))})
     while rs.%Next() {
         do issues.%Push({"uid": (rs.uid), "description": (rs.description), "severity": (rs.severity), "severityText": ($case(rs.severity, 1: "critical", 2: "high", 3: "medium", 4: "low", 5: "lowest", : "")), "day": (rs.impactedObjectId)})
     }
@@ -258,7 +258,7 @@ ClassMethod MorningNumbers() As %Status
         }
         lock -^HolidayRush("numbers")
     }
-    if error '= "" quit ..Reply(500, {"error": (error)})
+    if error '= "" quit ..Reply(500, {"error": (..Internal("MorningNumbers", error))})
     set %response.Status = "200 OK"
     write json
     quit $$$OK
@@ -459,6 +459,29 @@ ClassMethod OnPreDispatch(pUrl As %String, pMethod As %String, ByRef pContinue A
         set pContinue = 0
         do ..Reply(403, {"error": "On the open demo the API answers Sam only"})
     }
+    quit $$$OK
+}
+
+/// The text of an unexpected error for an answer: the error itself; on the open demo (Demo) "internal error", and the
+/// error goes to the event log of the SCO production (Interoperability, Event Log) with <var>where</var> as its method.
+ClassMethod Internal(where As %String, error As %String) As %String
+{
+    quit:'..Demo() error
+    try {
+        do ##class(Ens.Util.Log).LogError($classname(), where, error)
+    } catch {
+        // the answer does not wait for the log
+    }
+    quit "internal error"
+}
+
+/// An error that no route caught, which %CSP.REST answers with the error itself: on the open demo (Demo) "internal
+/// error", the error goes to the event log (Internal).
+ClassMethod Http500(pE As %Exception.AbstractException) As %Status
+{
+    quit:'..Demo() ##super(pE)
+    set %response.Status = "500 Internal Server Error"
+    write {"error": (..Internal("Http500", pE.DisplayString()))}.%ToJSON()
     quit $$$OK
 }
 

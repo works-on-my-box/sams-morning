@@ -345,7 +345,7 @@ ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "")
             set keep = 0, answer = ..DecideHeld(issueUid, id, option, begin, seat), keep = (answer.%Get(0) = 202)
         }
     } catch ex {
-        set answer = [500, {"error": (ex.DisplayString())}]
+        set answer = [500, {"error": (##class(HolidayRush.Api.Rest).Internal("Decide", ex.DisplayString()))}]
     }
     // the mark of this Decide goes on every way out but 202, where the keeper finishes the decision; the mark of an
     // earlier Decide stays with the keeper
@@ -378,7 +378,11 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
     set ^HolidayRush("deciding", issueUid) = $lb(option, $username, ..Now(), sco.%ToJSON())
     set start = $zh
     set result = ##class(HolidayRush.Morning.ScoCalls).Complete(issueUid, option)
-    if '$isobject(result) || (result.Status = "Error") quit [400, {"error": "SCO did not take the choice", "sco": (result)}]
+    // SCO's answer stays in the event log on the open demo (HolidayRush.Api.Rest.Internal)
+    if '$isobject(result) || (result.Status = "Error") {
+        if ##class(HolidayRush.Api.Rest).Demo() quit [400, {"error": (##class(HolidayRush.Api.Rest).Internal("Decide", "SCO did not take the choice: "_$select($isobject(result): result.%ToJSON(), 1: result)))}]
+        quit [400, {"error": "SCO did not take the choice", "sco": (result)}]
+    }
     set taken = $zh - start
     // the analysis process closes the issue (SCO workflow action); the row is read again each time
     for {
