@@ -81,6 +81,7 @@ main,.rules{padding:8px 20px 24px}
 .what .sub.deciding{color:#9a6700}
 .what .sub.decided{color:var(--ok);font-weight:600}
 .what .failed{color:var(--today);font-weight:600}
+.what .orderLine{color:var(--ink);overflow-wrap:anywhere}
 .row.decided{border-left-color:var(--ok)}
 .row.deciding{border-left-color:#d4a72c}
 .opt.chosen{border-color:var(--accent)}
@@ -110,9 +111,9 @@ main,.rules{padding:8px 20px 24px}
 .wait .c small{display:block;color:var(--muted);font-size:11px;white-space:nowrap}
 .links{margin-top:6px;font-size:13px}
 .links a{margin-right:14px}
-.scoHead{font-size:12px;font-weight:600;max-width:1050px;overflow-wrap:anywhere}
+.scoHead,.scoOrderHead{font-size:12px;font-weight:600;max-width:1050px;overflow-wrap:anywhere}
 .scoNote{font-size:12px;color:var(--muted)}
-pre.sco{background:#f6f7f9;border:1px solid var(--line);border-radius:6px;padding:8px;font-size:11px;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;max-width:1050px}
+pre.sco,pre.scoOrder{background:#f6f7f9;border:1px solid var(--line);border-radius:6px;padding:8px;font-size:11px;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;max-width:1050px}
 .more summary{cursor:pointer;color:var(--accent);font-size:13px;margin:4px 0}
 
 /* the bottom: tasks 1-4, the data, the PDF and IRIS BI */

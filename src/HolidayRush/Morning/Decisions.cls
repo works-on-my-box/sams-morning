@@ -191,7 +191,8 @@ ClassMethod AnalysisStatus(sco As %DynamicObject) As %String
 }
 
 /// The decisions of Sam's page from the SCO issues of the KPI: for each one the issue, its state (open, deciding while a
-/// Decide waits for SCO, decided, closed), the options of its analysis with their effects; and the strip: baskets
+/// Decide waits for SCO, decided, closed), the options of its analysis with their effects, the purchase order of an order
+/// Sam chose as SCO answers for it (order); and the strip: baskets
 /// without a decision and decided, waiting. <var>seat</var>: the decisions of a demo seat (its issues, state and rule,
 /// with the seat's number at the end), "" for Sam's own page.
 ClassMethod List(seat As %String = "") As %DynamicObject
@@ -253,6 +254,11 @@ ClassMethod List(seat As %String = "") As %DynamicObject
             }
         }
         if decided set row.decided = {"option": ($select($isobject(a): a.actionTaken, 1: "")), "user": (sco.resolutionUser), "note": (sco.resolutionNote)}
+        // the purchase order of an order Sam chose, as SCO answers for it (HolidayRush.Morning.Order: written before the close)
+        if (row.type = 1) && (decided || (mark '= "")) {
+            set order = ##class(HolidayRush.Morning.ScoCalls).Order(rs.uid)
+            if $isobject(order) set row.order = order
+        }
         set n = $get(n) + 1, rows(n) = row, key = row.type_" "_rs.decision, deadline = $zdateh(rs.deadline, 3)
         if deadline <= sunday set biggest(-row.baskets, -row.usd, key) = n
         set byDay($select(deadline > a0: deadline, 1: a0), -row.baskets, -row.usd, key) = n
@@ -313,7 +319,9 @@ ClassMethod List(seat As %String = "") As %DynamicObject
 /// PATCH /api/SC/scdata/v1/issues/{uid}). SCO takes about 5 s; meanwhile the decision is marked deciding (one Decide
 /// per issue at a time, a second one gets 409; the list shows the row as deciding to every reader). When SCO has not
 /// closed the issue in DECIDESECONDS, the answer is 202 deciding: the mark stays and the keeper of the state finishes the
-/// decision (FinishLate) once SCO closes the issue. Needs the resource HolidayRush_Decide. Returns [HTTP code, answer];
+/// decision (FinishLate) once SCO closes the issue. When SCO does not take the purchase order of the choice
+/// (HolidayRush.Morning.Order) the issue stays open, its workflow action failed in SCO: 400 with the reason, which the
+/// row keeps until Start over opens the issue again. Needs the resource HolidayRush_Decide. Returns [HTTP code, answer];
 /// seconds: from the request to SCO's confirmation (to the 202). <var>seat</var>: the visitor's demo seat, whose issues
 /// alone he decides (another one: 403); "" for Sam's own page.
 ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "") As %DynamicArray
@@ -384,13 +392,18 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
         quit [400, {"error": "SCO did not take the choice", "sco": (result)}]
     }
     set taken = $zh - start
-    // the analysis process closes the issue (SCO workflow action); the row is read again each time
+    // the analysis process closes the issue (SCO workflow action); the row is read again each time. A purchase order SCO
+    // did not take leaves the issue open with the reason (the analysis process, step close)
     for {
         set status = ""
         &sql(SELECT status INTO :status FROM SC_Data.Issue WHERE ID = :id)
         quit:(status = "closed")
+        quit:($data(^HolidayRush("decideFailed", issueUid)))
         quit:($zh - start > ..#DECIDESECONDS)
         hang 0.02
+    }
+    if (status '= "closed") && $data(^HolidayRush("decideFailed", issueUid)) {
+        quit [400, {"error": ($list(^HolidayRush("decideFailed", issueUid), 2))}]
     }
     if status '= "closed" {
         // SCO took the choice and closes the issue later: the mark goes to the keeper (its fifth piece), which writes
@@ -433,6 +446,8 @@ ClassMethod FinishLate(issueUid As %String)
         kill ^HolidayRush("deciding", issueUid)
         quit
     }
+    // a purchase order SCO did not take: the reason the analysis process wrote stays (step close)
+    if $data(^HolidayRush("decideFailed", issueUid)) kill ^HolidayRush("deciding", issueUid) quit
     quit:(..Deciding(issueUid) '= "")
     set ^HolidayRush("decideFailed", issueUid) = $lb($list(mark, 1), "SCO has not closed issue "_issueUid_" in "_$select($listget(mark, 5): ..#CLOSESECONDS, 1: ..#MARKSECONDS)_" s")
     kill ^HolidayRush("deciding", issueUid)
@@ -534,7 +549,8 @@ ClassMethod Issue(issueUid As %String, seat As %String = "") As %DynamicArray
 /// arrival; for waiting, the baskets of the week lost by each day the order is placed later and the last day free of
 /// losses; for an order that makes another component run short, that component (otherComponent). The recommended
 /// option under each value of the rule "priority" comes from the effects (recommendedBy in the analysis data); the
-/// recommended flag of the SCO options is the one for customer first, the default. Returns JSON.
+/// recommended flag of the SCO options is the one for customer first, the default. The supplier of the orders
+/// (supplier in the analysis data) is the one of the purchase order Sam's choice writes to SCO. Returns JSON.
 ClassMethod Options(key As %String) As %String [ Language = python ]
 {
 import datetime as D, json, math, iris
@@ -711,8 +727,10 @@ impact = ("{} plan baskets ({}). An order placed today arrives {}; {}: {} basket
     fmt(iso(first["effect"]["nextOrderBy"])) if first and first["effect"]["nextOrderBy"] else "-", num(round(upper)),
     upper / max(need) if need else 0, upper / min(need) if need else 0, num(round(min(need))) if need else 0, num(round(max(need))) if need else 0,
     ", so an order up to it leaves {} of them short".format(num(to_upper["effect"]["remains"])) if to_upper and to_upper["effect"]["remains"] else "")
+# the supplier of an order: the purchase order of Sam's choice (HolidayRush.Morning.Order) takes it from here
 data = {"key": key, "baskets": total, "basis": "plan", "cantSave": cant, "window": [arrival.isoformat(), last.isoformat()],
-        "inWindow": in_week, "afterWindow": after_week, "recommendedBy": by, "recommendedFlagFor": "customer first", "delay": "cautious"}
+        "inWindow": in_week, "afterWindow": after_week, "recommendedBy": by, "recommendedFlagFor": "customer first", "delay": "cautious",
+        "supplier": f["supplier"]}
 title = "Order now: {} {}, {} plan baskets short, decide by {}".format(comp, f["name"], num(total), fmt(iso(f["deadline"])))
 # the fields of the SCO analysis hold 512 characters (option name 64, issue description 128): a longer text is an error
 long = [n for n, v in [("rootCause", why), ("impact", impact), ("supportingData", json.dumps(data, separators=(",", ":")))]
@@ -1035,7 +1053,11 @@ for r in iris.sql.exec("SELECT uid, name, productCategory FROM SC_Data.Product")
     if r[2] == me._GetParameter("DAMPCATEGORY") or r[0] in items:
         names[r[0]] = r[1]
 value, qty = collections.Counter(), collections.Counter()
-for r in iris.sql.exec("SELECT productId, quantity, value FROM SC_Data.PurchaseOrderLine"):
+# the purchase price of the data: the app's own orders (Sam's choices, HolidayRush.Morning.Order) are left out
+mine = iris.cls("HolidayRush.Morning.Order")._GetParameter("PREFIX")
+for r in iris.sql.exec("SELECT productId, quantity, value, purchaseOrderId FROM SC_Data.PurchaseOrderLine"):
+    if str(r[3] or "").startswith(mine):
+        continue
     value[r[0]] += float(r[2] or 0)
     qty[r[0]] += float(r[1] or 0)
 price = {c: value[c] / qty[c] for c in qty if qty[c]}

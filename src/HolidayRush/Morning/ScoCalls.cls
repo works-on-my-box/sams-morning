@@ -1,5 +1,6 @@
-/// The SCO API calls of Sam's decisions. Each method makes one call of the SCO API implementation, the same code as its
-/// REST route, with the SCO class and method written here: no method takes a class or method name. This class is the
+/// The SCO API calls of Sam's decisions. Each method makes one call of the SCO API implementation (Delete: two, the
+/// purchase order of the issue first), the same code as its REST route, with the SCO class and method written here: no
+/// method takes a class or method name. This class is the
 /// only routine of the privileged routine application HolidayRushSCO (HolidayRush.Setup.CreateScoCaller): a call adds
 /// the roles SCO gives its REST API for that call only, and only for a user with the resource HolidayRush_Decide. Sam
 /// himself has none of these roles: he cannot use the SCO REST API. The arguments are an issue uid checked here and an
@@ -46,14 +47,33 @@ ClassMethod Close(uid As %String) As %DynamicObject
     quit ..Leave(io, err, result)
 }
 
-/// SCO deletes the issue (DELETE /api/SC/scdata/v1/issues/{uid}).
+/// SCO deletes the issue (DELETE /api/SC/scdata/v1/issues/{uid}); the purchase order of Sam's choice on the issue, when
+/// there is one (HolidayRush.Morning.Order), first (DELETE /api/SC/scdata/v1/purchaseorders/{uid}).
 ClassMethod Delete(uid As %String) As %DynamicObject
 {
     new $roles, %request, %response
-    set io = ..Enter(uid), err = "", result = ""
-    // probe C12-0: the purchase order of the issue (HolidayRush.Morning.Order) goes with it; none: SCO answers 404
-    try { do ##class(SC.Core.API.Data.PurchaseOrderApiImpl).DeletePurchaseOrder(##class(HolidayRush.Morning.Order).#PREFIX_uid) set result = ##class(SC.Core.API.Data.IssueApiImpl).DeleteIssue(uid) } catch ex { set err = ex }
+    set io = ..Enter(uid), err = "", result = "", order = ##class(HolidayRush.Morning.Order).#PREFIX_uid
+    try {
+        &sql(SELECT ID FROM SC_Data.PurchaseOrder WHERE uid = :order)
+        if SQLCODE = 0 do ##class(SC.Core.API.Data.PurchaseOrderApiImpl).DeletePurchaseOrder(order)
+        set result = ##class(SC.Core.API.Data.IssueApiImpl).DeleteIssue(uid)
+    } catch ex { set err = ex }
     quit ..Leave(io, err, result)
+}
+
+/// The SCO answer for the purchase order of Sam's choice on the issue (GET /api/SC/scdata/v1/purchaseorders/{uid}, the
+/// uid HolidayRush.Morning.Order writes), or "" when there is none.
+ClassMethod Order(uid As %String) As %DynamicObject
+{
+    new $roles, %request, %response
+    set io = ..Enter(uid), err = "", result = "", order = ##class(HolidayRush.Morning.Order).#PREFIX_uid
+    try {
+        &sql(SELECT ID FROM SC_Data.PurchaseOrder WHERE uid = :order)
+        if SQLCODE = 0 set result = ##class(SC.Core.API.Data.PurchaseOrderApiImpl).GetPurchaseOrderById(order)
+    } catch ex { set err = ex }
+    set result = ..Leave(io, err, result)
+    if '$isobject(result) && ($extract(result) = "{") set result = {}.%FromJSON(result)
+    quit result
 }
 
 /// A demo seat's copy of the SCO issue of a decision (POST /api/SC/scdata/v1/issues): trigger BPL, trigger object the

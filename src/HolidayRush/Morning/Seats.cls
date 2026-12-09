@@ -293,7 +293,8 @@ ClassMethod Tick()
 /// Builds or starts over seat <var>n</var>, selectively: waits for its Decides that wait for SCO, finishing those SCO
 /// closes late (up to CLOSESECONDS of HolidayRush.Morning.Decisions, the longest a mark counts); a decided
 /// (closed) issue is deleted; an issue of a decision that is gone, an older second issue of a decision, or one whose
-/// analysis failed or has not reached workflow in 60 s is closed and deleted; an issue waiting for the visitor stays, one
+/// analysis failed or has not reached workflow in 60 s, or whose workflow action failed, is closed and deleted; an issue
+/// waiting for the visitor stays, one
 /// without an analysis gets one.
 /// Each decision of the page without an issue on the seat gets a copy of Sam's issue and its analysis; the rule goes back
 /// to its default; the seat is ready when every analysis waits for the visitor and no closed issue or Decide waiting for
@@ -318,7 +319,7 @@ ClassMethod Rebuild(n As %Integer)
             set status = ##class(HolidayRush.Morning.Decisions).AnalysisStatus(sco)
             if status '= "workflow" {
                 set since = $select($isobject(sco.latestAnalysis): sco.latestAnalysis.recordCreatedTime, 1: sco.recordCreatedTime)
-                set drop = (status = "failed") || (##class(HolidayRush.Morning.Decisions).Now() - ##class(HolidayRush.Morning.Keeper).Seconds(since) > ##class(HolidayRush.Morning.Keeper).#STUCKSECONDS)
+                set drop = (status = "failed") || (sco.status = "workflow action error") || (##class(HolidayRush.Morning.Decisions).Now() - ##class(HolidayRush.Morning.Keeper).Seconds(since) > ##class(HolidayRush.Morning.Keeper).#STUCKSECONDS)
             }
         }
         if drop {

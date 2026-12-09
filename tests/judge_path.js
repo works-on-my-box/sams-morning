@@ -94,6 +94,7 @@ function timing(name, seconds, budget) {
   // 3. Decide: the row and the strip change at once; SCO's confirmation comes into the row; Issue in SCO is closed by sam
   const stripBefore = await page.textContent("#strip");
   t0 = Date.now();
+  const decideStart = t0;
   const decide = await top().evaluate((r, limit) => new Promise(resolve => {
     const start = performance.now();
     r.querySelector(".opt.recommended .decide").click();
@@ -115,6 +116,12 @@ function timing(name, seconds, budget) {
   timing("3. SCO's confirmation in the row", decide.confirmMs === null ? null : decide.confirmMs / 1000, 12);
   const without = s => Number((s.match(/without a decision: ([\d,]+)/) || [0, "-1"])[1].replace(/,/g, ""));
   check("3. baskets without a decision fall", true, without(stripAfter) < without(stripBefore));
+  // the purchase order SCO holds for the choice: its line under "Decided: ..." (the process writes it before the close)
+  const orderLine = await top().locator(".orderLine").textContent({ timeout: CONFIRM_LIMIT_MS }).catch(() => null);
+  const orderSeconds = orderLine === null ? null : (Date.now() - decideStart) / 1000;
+  const orderMatch = (orderLine || "").match(/^Purchase order in SCO: (HolidayRush-[0-9A-Fa-f-]+) · ([\d,]+) PART008 from .+ · requested for \w{3} \d{1,2} \w{3}$/);
+  check("3. the purchase order in SCO in the row: its uid, the units of PART008, the supplier, the day requested", true, !!orderMatch);
+  timing("3. the purchase order line in the row", orderSeconds, 12);
   t0 = Date.now();
   await top().locator(".links a").click();
   await top().locator("pre.sco").filter({ hasText: '"status"' }).waitFor({ timeout: 30000 });
@@ -122,6 +129,9 @@ function timing(name, seconds, budget) {
   const sco = JSON.parse(await top().locator("pre.sco").textContent());
   check("3. Issue in SCO: closed, resolution user sam, the options of the analysis", ["closed", "sam", 3],
     [sco.status, sco.resolutionUser, ((sco.latestAnalysis || {}).scenarios || []).length]);
+  const po = JSON.parse(await top().locator("pre.scoOrder").textContent({ timeout: 10000 }).catch(() => "{}"));
+  check("3. Issue in SCO: SCO's answer for the purchase order of the line, PART008", [orderMatch && orderMatch[1], "PART008", orderMatch && Number(orderMatch[2].replace(/,/g, ""))],
+    [po.uid, ((po.lineItems || [])[0] || {}).productId, ((po.lineItems || [])[0] || {}).quantity]);
   await shot("step-3-decided");
 
   // a second visitor after the Decide: one shared page, or a seat of his own (not on the online demo: a second seat)

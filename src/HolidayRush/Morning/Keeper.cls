@@ -5,7 +5,8 @@
 /// (Decide, a rule, Start over; reading does not count) is older than that, and (3) finishes the Decides whose process
 /// no longer waits for SCO (HolidayRush.Morning.Decisions.FinishLate). A start over is selective: an issue Sam decided
 /// is deleted and the KPI issue step opens it again with a new analysis; an open issue whose analysis waits for Sam
-/// stays as it is; an open issue whose analysis failed or has not reached workflow in 60 s is closed and deleted. The
+/// stays as it is; an open issue whose analysis failed or has not reached workflow in 60 s, or whose workflow action
+/// failed (a purchase order SCO did not take), is closed and deleted. The
 /// rules go back to their defaults.
 /// The usable stock count is not run again: the data did not change. With demo seats (DEMO_SLOTS above 0) the keeper also
 /// builds and starts over the seats, one at a time (HolidayRush.Morning.Seats).
@@ -68,7 +69,8 @@ ClassMethod Reset() As %DynamicObject
         set status = ##class(HolidayRush.Morning.Decisions).AnalysisStatus(sco)
         if status = "workflow" set out.kept = out.kept + 1 continue
         set since = $select($isobject(sco.latestAnalysis): sco.latestAnalysis.recordCreatedTime, 1: sco.recordCreatedTime)
-        if (status = "failed") || (##class(HolidayRush.Morning.Decisions).Now() - ..Seconds(since) > ..#STUCKSECONDS) {
+        // an analysis that failed, a workflow action that failed (a purchase order SCO did not take), or stuck
+        if (status = "failed") || (sco.status = "workflow action error") || (##class(HolidayRush.Morning.Decisions).Now() - ..Seconds(since) > ..#STUCKSECONDS) {
             do ##class(HolidayRush.Morning.ScoCalls).Close(rs.uid)
             do ##class(HolidayRush.Morning.ScoCalls).Delete(rs.uid)
             set out.closed = out.closed + 1

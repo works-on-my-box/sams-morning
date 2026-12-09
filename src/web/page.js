@@ -401,6 +401,15 @@
     return "the next sheet";
   }
 
+  // the purchase order SCO holds for an order Sam chose (written before SCO closes the issue): uid, units, item,
+  // supplier, the day requested
+  function orderLine(x) {
+    const o = x.order, l = (o.lineItems || [])[0] || {}, f = S.finding[x.decision] || {};
+    const supplier = f.supplier === o.supplierId && f.supplierName ? f.supplierName + " (" + o.supplierId + ")" : o.supplierId || "-";
+    return "Purchase order in SCO: " + o.uid + " \u{b7} " + num(l.quantity) + " " + (l.productId || "-") + " from " + supplier
+      + " \u{b7} requested for " + wdm(o.requestedDeliveryDate);
+  }
+
   // the state of a row: open, deciding (sent, SCO has not confirmed), decided (closed in SCO), closed
   function stateOf(x) {
     if (x.state === "decided") return {state: "decided", option: x.decided && x.decided.option, user: x.decided && x.decided.user};
@@ -442,6 +451,7 @@
         what.append(el("span", "line", "closes " + num(e.closes) + " \u00b7 stays short " + num(e.remains) + " \u00b7 cannot be saved " + num(e.cantSave)
           + " \u00b7 after the week " + num(e.beyond) + ", next order by " + wdm(e.nextOrderBy)));
       }
+      if (x.order) what.append(el("span", "line orderLine", orderLine(x)));
       what.append(el("span", "line sub " + st.state, st.state === "deciding" ? "Sent to SCO workflow\u2026"
         : "Closed in SCO \u00b7 resolution user " + (st.user || "-")));
     } else if (st.state === "closed") {
@@ -475,6 +485,8 @@
     b.append(ol);
     // "Issue in SCO": a line of its fields, then SCO's answer as it is
     const box = el("div", "scoBox", el("p", "scoHead"), el("p", "scoNote"), el("pre", "sco"));
+    // the purchase order of an order Sam chose: SCO's answer for it, as it is
+    if (x.order) box.append(el("p", "scoOrderHead", "Purchase order " + x.order.uid + " in SCO"), el("pre", "scoOrder", JSON.stringify(x.order, null, 1)));
     box.hidden = !S.sco.has(x.decision);
     b.append(el("div", "links", link("Issue in SCO", "#", () => issue(x, box, true))), box);
     if (!box.hidden) issue(x, box, false);

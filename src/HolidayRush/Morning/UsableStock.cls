@@ -2,7 +2,8 @@
 /// and the findings behind them. What comes in: stock lots from asOf (a lot is usable on a day when it expires
 /// at least minDays days later, the Next-Expiring Lot rule), supply shipments in transit on their ETA plus the
 /// supplier's delay (from its delivered shipments, as in the supplier KPI; by default the cautious one), the rest of the open purchase
-/// orders on their requested delivery date plus the same delay. What goes out: the open store orders by ship
+/// orders on their requested delivery date plus the same delay (not the app's own orders of Sam's choices,
+/// HolidayRush.Morning.Order). What goes out: the open store orders by ship
 /// date, whole or not at all, before the plan; then the demand plan day by day (DemandPlan.DailyDemand, net of
 /// the open orders of the same plan period), both through the bill of materials. First used first: stock lots by
 /// expiration, then shipments by arrival, then purchase orders.
@@ -87,7 +88,11 @@ for p in bom:
     bom[p].sort()
 threshold = {r["productId"]: r for r in rows("SELECT uid, productId, quantityLowerThreshold, quantityUpperThreshold FROM SC_Data.InventoryThreshold")}
 po = {r["uid"]: r for r in rows("SELECT uid, supplierId, orderStatus, orderPlacedDate, requestedDeliveryDate FROM SC_Data.PurchaseOrder")}
-pol = rows("SELECT uid, purchaseOrderId, productId, quantity, value FROM SC_Data.PurchaseOrderLine")
+# the lines of the app's own purchase orders (Sam's choices, HolidayRush.Morning.Order) are left out of the supply pool
+# and of the purchase price: the demo seats share one SCO, and an order of one seat must not change the numbers of another
+mine = iris.cls("HolidayRush.Morning.Order")._GetParameter("PREFIX")
+pol = [l for l in rows("SELECT uid, purchaseOrderId, productId, quantity, value FROM SC_Data.PurchaseOrderLine")
+       if not str(l["purchaseOrderId"] or "").startswith(mine)]
 sup = {r["uid"]: r for r in rows("SELECT uid, supplierId, status, estimatedTimeOfArrival, committedTimeOfArrival, actualTimeOfArrival, purchaseOrder FROM SC_Data.SupplyShipment")}
 supl = rows("SELECT uid, supplyShipmentId, productId, quantityShipped, purchaseOrderLineId FROM SC_Data.SupplyShipmentLine")
 
@@ -140,7 +145,7 @@ for l in supl:
 purchases = []
 for l in pol:
     p = po.get(l["purchaseOrderId"])
-    if not p or str(p["orderStatus"]).upper() not in ("OPEN", "PARTIALSHIP") or str(p["uid"]).startswith("HolidayRush-"):
+    if not p or str(p["orderStatus"]).upper() not in ("OPEN", "PARTIALSHIP"):
         continue
     q = num(l["quantity"]) - shipped_po_line[l["uid"]]
     if q > 0:
