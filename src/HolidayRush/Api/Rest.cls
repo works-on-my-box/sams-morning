@@ -15,8 +15,9 @@
 /// POST /morning/seat — the visitor's demo seat when the app runs with DEMO_SLOTS above 0 (HolidayRush.Morning.Seats):
 /// {"mode": "seat"} with a cookie, {"mode": "readOnly"} when every seat is busy, {"mode": "shared"} without seats. With
 /// the cookie the decisions, Decide, the rules, the issue answer and Start over are those of the visitor's seat (another
-/// seat's issue: 403; a seat that is no longer his: 409 seatLost); without it, of Sam's own page. GET /morning/seats and
-/// POST /morning/seats — the seats for the checks (HolidayRush_Run, not Sam's).
+/// seat's issue: 403; a seat that is no longer his: 409 seatLost); without it, of Sam's own page, which with seats is
+/// read only: Decide, the rules and Start over without the cookie get 403 seatRequired, unless the user has
+/// HolidayRush_Run. GET /morning/seats and POST /morning/seats — the seats for the checks (HolidayRush_Run, not Sam's).
 /// POST /humidity/run[?replay=sample|dry|dataset] — the humidity feed now: a saved forecast as its source, or one live
 /// run (needs the resource HolidayRush_Run, not Sam's).
 /// GET /bi/pdf?dashboard=Holiday Rush/Warehouse — PDF of any IRIS BI dashboard with its values now (HolidayRush.BI.Pdf),
@@ -200,7 +201,8 @@ ClassMethod Dashboard() As %Status
         do issues.%Push({"uid": (rs.uid), "description": (rs.description), "severity": (rs.severity), "severityText": ($case(rs.severity, 1: "critical", 2: "high", 3: "medium", 4: "low", 5: "lowest", : "")), "day": (rs.impactedObjectId)})
     }
     set out.humidityIssues = issues
-    set out.irisBiDashboard = "/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Warehouse.dashboard"
+    // the IRIS BI viewer is not open on the open demo (its proxy and web gateway serve the page and the API only)
+    if '..Demo() set out.irisBiDashboard = "/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Warehouse.dashboard"
     // next to today's numbers: the data loaded, Friday's snapshot and the weekend (Monday only), the safety margin
     do ##class(HolidayRush.Morning.Baseline).Add(out)
     quit ..Reply(200, out)
@@ -256,8 +258,8 @@ ClassMethod MorningDecide() As %Status
         set body = ""
     }
     if '$isobject(body) || $isobject(body.issue) || $isobject(body.option) || (body.issue = "") || (body.option = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with issue (the issue uid) and option (the option number)"})
-    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
-    set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option, seat))
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor(), answer = ##class(HolidayRush.Morning.Seats).Required(seat)
+    if '$isobject(answer) set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).Decide(body.issue, body.option, seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -277,8 +279,8 @@ ClassMethod MorningRules() As %Status
         while iter.%GetNext(.k) { set keys = keys + 1 }
     }
     if (keys '= 1) || (body.priority = "") quit ..Reply(400, {"reason": "badRequest", "error": "the body is JSON with priority only: customer first or cheapest"})
-    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
-    set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).SetPriority(body.priority, seat))
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor(), answer = ##class(HolidayRush.Morning.Seats).Required(seat)
+    if '$isobject(answer) set answer = $select(seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Decisions).SetPriority(body.priority, seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -296,8 +298,8 @@ ClassMethod MorningIssue(uid As %String) As %Status
 /// while the visitor's seat starts over (HolidayRush.Morning.Seats).
 ClassMethod MorningStartOver() As %Status
 {
-    set seat = ##class(HolidayRush.Morning.Seats).Visitor()
-    set answer = $select(seat = "": ##class(HolidayRush.Morning.Decisions).StartOver(), seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Seats).StartOver(seat))
+    set seat = ##class(HolidayRush.Morning.Seats).Visitor(), answer = ##class(HolidayRush.Morning.Seats).Required(seat)
+    if '$isobject(answer) set answer = $select(seat = "": ##class(HolidayRush.Morning.Decisions).StartOver(), seat < 0: ##class(HolidayRush.Morning.Seats).Lost(), 1: ##class(HolidayRush.Morning.Seats).StartOver(seat))
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
@@ -381,6 +383,13 @@ ClassMethod PctList(values As %DynamicArray) As %DynamicArray [ Private ]
     set iter = values.%GetIterator()
     while iter.%GetNext(, .v) { do out.%Push({"label": (v.label), "pct": (..Pct(v)), "part": (v.details.rawValue), "whole": (v.details.baseValue)}) }
     quit out
+}
+
+/// True on the open demo: the flag ^HolidayRush("demo") in SC, which the demo's hardening step sets after ./test.sh (the
+/// app and its install never set it). Then GET /dashboard gives no IRIS BI link.
+ClassMethod Demo() As %Boolean
+{
+    quit ''$get(^HolidayRush("demo"))
 }
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status

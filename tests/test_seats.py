@@ -2,7 +2,8 @@
 (POST /morning/seat, a cookie): a copy of Sam's open decisions as SCO issues with the same analyses and a rule of its
 own. Two seats decide differently and each keeps its own numbers; an issue of another seat or of Sam's own page is
 refused; Start over on one seat leaves the other as it was; with every seat taken a new visitor gets the seat of a
-visitor gone for more than 10 minutes (started over first) or a read-only page. Without seats (DEMO_SLOTS 0, the
+visitor gone for more than 10 minutes (started over first) or a read-only page. Without a seat cookie Sam's own page is
+read only (Decide, the rule, Start over: 403 seatRequired), except for the superuser. Without seats (DEMO_SLOTS 0, the
 default) the seat answer is "shared" and a seat cookie changes no answer. With seats, the run frees them at the start and
 at the end (superuser) and waits until they are ready.
 """
@@ -124,6 +125,26 @@ def run(t):
     t.check(NAME + "every seat ready (waited {} s)".format(waited), True, waited is not None)
     t.check(NAME + "Sam cannot list or manage the seats: 403", [403, 403],
             [Visitor(sam).call("/morning/seats")[0], Visitor(sam).call("/morning/seats", "POST", {"action": "free"})[0]])
+
+    # without a seat Sam's own page is read only: Decide, the rule and Start over get 403 seatRequired and change nothing;
+    # the superuser (HolidayRush_Run: the install and the checks) still changes it
+    plain, base = Visitor(sam), Visitor(sam).decisions()
+    row0 = base["decisions"][0]
+    rec0 = next(o for o in row0["options"] if o["recommended"])["option"]
+    refused = [plain.call("/morning/decide", "POST", {"issue": row0["issue"], "option": rec0}), plain.call("/morning/rules", "POST", {"priority": "cheapest"}),
+               plain.call("/morning/start-over", "POST")]
+    after = Visitor(sam).decisions()
+    t.check(NAME + "without a seat cookie Decide, the rule and Start over: 403 seatRequired, Sam's own page as it was",
+            [(403, "seatRequired")] * 3 + [(row0["state"], base["priority"], base["state"], base["strip"]["made"])],
+            [(s, b.get("reason") if isinstance(b, dict) else None) for s, b in refused]
+            + [(after["decisions"][0]["state"], after["priority"], after["state"], after["strip"]["made"])])
+    su = [t.call(API + "/morning/decide", method="POST", body={"issue": row0["issue"], "option": "9"}),
+          t.call(API + "/morning/rules", method="POST", body={"priority": base["priority"]}), t.call(API + "/morning/start-over", method="POST")]
+    t.check(NAME + "without a seat cookie the superuser changes Sam's own page: Decide checked (400 notAnOption), the rule 200, Start over 202",
+            [(400, "notAnOption"), 200, 202], [(su[0][0], su[0][1].get("reason") if isinstance(su[0][1], dict) else None), su[1][0], su[2][0]])
+    started = time.time()
+    while Visitor(sam).decisions().get("state") != "ready" and time.time() - started < 90:
+        time.sleep(0.5)
 
     # two visitors, two seats; the mark is a random cookie of 32 hexadecimal digits, HttpOnly, SameSite=Strict
     a, b = Visitor(sam), Visitor(sam)

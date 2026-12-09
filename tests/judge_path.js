@@ -6,6 +6,8 @@
 // After the Decide a second visitor opens the page: on one shared page (DEMO_SLOTS 0) he sees "Decided here ... ago ·
 // Start over"; with demo seats (DEMO_SLOTS above 0) he gets a seat of his own with nothing decided, and with every seat
 // taken a visitor gets the read-only page (the seats are freed at the end with the superuser login of a local install).
+// The second visitor and every seat taken run only on a local address (localhost, 127.0.0.1) or with SEATS_CHECK=1:
+// against the online demo the run takes one seat, the page's own (one POST /morning/seat), and frees nothing.
 // Exit code 0 only when every check is ok. The times are budgets for a two-core machine, apart from the checks: over a
 // budget a line says "slow", not a failure; STRICT_TIMING=1 makes them checks too (as ./test.sh does).
 "use strict";
@@ -17,6 +19,13 @@ try { pw = require("playwright"); } catch (e) { pw = require("playwright-core");
 const URL = process.argv[2] || "http://localhost:52773/holidayrush/";
 const OUT = process.argv[3] || ".";
 const STRICT_TIMING = !["", "0", undefined].includes(process.env.STRICT_TIMING);
+// the checks that take more seats than the page's own: a local install, or SEATS_CHECK=1
+const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(new globalThis.URL(URL).hostname);
+const SEATS_CHECK = LOCAL || !["", "0", undefined].includes(process.env.SEATS_CHECK);
+// the seats this run asks for: POST /morning/seat of every page and request it makes
+let seatPosts = 0;
+const isSeatPost = (method, url) => method === "POST" && /\/api\/holidayrush\/morning\/seat(\?|$)/.test(url);
+const countSeats = context => context.on("request", r => { if (isSeatPost(r.method(), r.url())) seatPosts += 1; });
 // how long a step waits for its result before it fails: three times and more what it takes on a machine with two cores;
 // a Decide SCO closes late is decided by the keeper up to 60 s after it
 const CONFIRM_LIMIT_MS = 90000;
@@ -38,6 +47,7 @@ function timing(name, seconds, budget) {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
   const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  countSeats(context);
   // the Monday sheet opens as a PDF in a new tab: the size and type of the file the page made are kept for the check
   await context.addInitScript(() => {
     const make = URL.createObjectURL;
@@ -52,9 +62,12 @@ function timing(name, seconds, budget) {
 
   // 1. Open the page: three tiers, each number with Friday's value next to it (on Monday)
   let t0 = Date.now();
+  // the page's own seat answer: one shared page, a seat of its own, or read only
+  const seatAnswer = page.waitForResponse(r => isSeatPost(r.request().method(), r.url()), { timeout: 60000 }).then(r => r.json()).catch(() => ({}));
   await page.goto(URL, { waitUntil: "networkidle" });
   await page.waitForSelector("#list .row");
   times.open = (Date.now() - t0) / 1000;
+  const seatMode = await seatAnswer;
   const tiers = await page.evaluate(() => [...document.querySelectorAll("#tiers .tier")].map(t => ({
     title: t.querySelector("h2").firstChild.textContent, source: t.querySelector(".src").textContent, friday: t.querySelectorAll(".fri").length })));
   const monday = await page.evaluate(() => !document.querySelector("#day .tag"));
@@ -111,24 +124,27 @@ function timing(name, seconds, budget) {
     [sco.status, sco.resolutionUser, ((sco.latestAnalysis || {}).scenarios || []).length]);
   await shot("step-3-decided");
 
-  // a second visitor after the Decide: one shared page, or a seat of his own
-  const seatMode = await page.evaluate(() => fetch("/api/holidayrush/morning/seat", { method: "POST", credentials: "same-origin",
-    headers: { Authorization: "Basic " + btoa(window.HOLIDAYRUSH.demoLogin.user + ":" + window.HOLIDAYRUSH.demoLogin.password) } }).then(r => r.json()));
-  const second = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-  const page2 = await second.newPage();
-  page2.on("pageerror", e => errors.push(String(e)));
-  await page2.goto(URL, { waitUntil: "networkidle" });
-  await page2.waitForSelector("#list .row");
-  const seen2 = await page2.evaluate(() => ({ line: document.getElementById("startOverLine").hidden ? "" : document.getElementById("startOverLine").textContent,
-    state: document.querySelector("#list .row").dataset.state, strip: document.getElementById("strip").textContent }));
-  if (seatMode.mode === "seat") {
-    check("3b. seats: a second visitor gets a seat of his own, nothing decided there", ["open", "", stripBefore], [seen2.state, seen2.line, seen2.strip]);
+  // a second visitor after the Decide: one shared page, or a seat of his own (not on the online demo: a second seat)
+  if (SEATS_CHECK) {
+    const second = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    countSeats(second);
+    const page2 = await second.newPage();
+    page2.on("pageerror", e => errors.push(String(e)));
+    await page2.goto(URL, { waitUntil: "networkidle" });
+    await page2.waitForSelector("#list .row");
+    const seen2 = await page2.evaluate(() => ({ line: document.getElementById("startOverLine").hidden ? "" : document.getElementById("startOverLine").textContent,
+      state: document.querySelector("#list .row").dataset.state, strip: document.getElementById("strip").textContent }));
+    if (seatMode.mode === "seat") {
+      check("3b. seats: a second visitor gets a seat of his own, nothing decided there", ["open", "", stripBefore], [seen2.state, seen2.line, seen2.strip]);
+    } else {
+      check("3b. one shared page: a second visitor sees the decision and the line \"Decided here ... ago · Start over\"",
+        ["decided", "Decided here less than a minute ago · Start over"], [seen2.state, seen2.line]);
+    }
+    await page2.screenshot({ path: path.join(OUT, "step-3b-second-visitor.png") });
+    await second.close();
   } else {
-    check("3b. one shared page: a second visitor sees the decision and the line \"Decided here ... ago · Start over\"",
-      ["decided", "Decided here less than a minute ago · Start over"], [seen2.state, seen2.line]);
+    console.log("skip: 3b. the second visitor (not a local address: he would take a second seat; SEATS_CHECK=1 runs it)");
   }
-  await page2.screenshot({ path: path.join(OUT, "step-3b-second-visitor.png") });
-  await second.close();
 
   // 4. CrunchCo rules: customer first -> cheapest; the recommended option changes at once, and so does the line under
   // the switch on the same tab
@@ -172,17 +188,19 @@ function timing(name, seconds, budget) {
   await shot("step-6-started-over");
 
   // with demo seats: every seat taken by other visitors, the next one reads only (buttons off, the line of the demo)
-  if (seatMode.mode === "seat") {
+  if (seatMode.mode === "seat" && SEATS_CHECK) {
     const origin = new globalThis.URL(URL).origin;
     const sam = "Basic " + Buffer.from(await page.evaluate(() => window.HOLIDAYRUSH.demoLogin.user + ":" + window.HOLIDAYRUSH.demoLogin.password)).toString("base64");
     const holders = [];
     for (let i = 0; i < 60; i++) {
       const rc = await pw.request.newContext({ baseURL: origin });
+      seatPosts += 1;
       const got = await (await rc.post("/api/holidayrush/morning/seat", { headers: { Authorization: sam } })).json();
       holders.push(rc);
       if (got.mode !== "seat") break;
     }
     const third = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    countSeats(third);
     const page3 = await third.newPage();
     page3.on("pageerror", e => errors.push(String(e)));
     await page3.goto(URL, { waitUntil: "networkidle" });
@@ -198,7 +216,11 @@ function timing(name, seconds, budget) {
     const su = await pw.request.newContext({ baseURL: origin });
     await su.post("/api/holidayrush/morning/seats", { headers: { Authorization: "Basic " + Buffer.from("superuser:SYS").toString("base64") }, data: { action: "free" } });
     await su.dispose();
+  } else if (seatMode.mode === "seat") {
+    console.log("skip: every seat taken (not a local address: it would take every seat; SEATS_CHECK=1 runs it)");
   }
+  console.log("POST /morning/seat sent: " + seatPosts);
+  if (!SEATS_CHECK) check("not a local address: one seat, the page's own (one POST /morning/seat)", 1, seatPosts);
   check("no error in the page", [], errors);
   console.log("times, s: " + JSON.stringify(times));
   console.log(ok + " ok, " + failed + " failed, " + slow + " slow" + (STRICT_TIMING ? " (STRICT_TIMING)" : ""));

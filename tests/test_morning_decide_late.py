@@ -12,7 +12,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_morning_numbers import sam_login  # noqa: E402
+from test_morning_numbers import page_login, sam_login  # noqa: E402
 from test_morning_decisions import CONFIRM_LIMIT_S, decisions, sco_issue, start_over, wait_decided  # noqa: E402
 
 NAME = "C11 a Decide SCO closes late: "
@@ -25,8 +25,10 @@ def recommended(row):
 
 def run(t):
     sam = sam_login(t)
-    n = len(decisions(t, sam)["decisions"])
-    status, _, took, d = start_over(t, sam, n)
+    # who decides and starts over on Sam's own page: Sam; with demo seats, the superuser in his place (page_login)
+    page = page_login(t)
+    n = len(decisions(t, page)["decisions"])
+    status, _, took, d = start_over(t, page, n)
     t.check(NAME + "Sam's start over first: every decision open", (202, True), (status, took is not None))
     rows = d["decisions"]
     if len(rows) < 4:
@@ -41,59 +43,59 @@ def run(t):
     row = rows[0]
     status, _ = t.call("/api/holidayrush/morning/close-delay", method="POST", body={"seconds": 12})
     asked = time.time()
-    status, answer = t.call(DECIDE, auth=sam, method="POST", body={"issue": row["issue"], "option": recommended(row)})
+    status, answer = t.call(DECIDE, auth=page, method="POST", body={"issue": row["issue"], "option": recommended(row)})
     took = time.time() - asked
     answer = answer if isinstance(answer, dict) else {}
-    listed = {r["decision"]: r for r in decisions(t, sam)["decisions"]}.get(row["decision"], {})
+    listed = {r["decision"]: r for r in decisions(t, page)["decisions"]}.get(row["decision"], {})
     t.check(NAME + "SCO closes 12 s late: Decide answers 200 after more than 12 s, closed, Sam the resolution user, the row decided",
-            (200, True, "closed", "sam", "decided", "sam", None),
+            (200, True, "closed", page[0], "decided", page[0], None),
             (status, took > 12, answer.get("status"), answer.get("resolutionUser"), listed.get("state"), (listed.get("decided") or {}).get("user"),
              listed.get("failed")))
 
     # SCO closes 28 s after the choice: the Decide answers 202 deciding at 25 s, the row stays deciding without an error,
     # a second Decide of the issue gets 409; the keeper decides it when SCO closes the issue
-    row, before = rows[1], decisions(t, sam)["strip"]
+    row, before = rows[1], decisions(t, page)["strip"]
     status, _ = t.call("/api/holidayrush/morning/close-delay", method="POST", body={"seconds": 28})
     asked = time.time()
-    status, answer = t.call(DECIDE, auth=sam, method="POST", body={"issue": row["issue"], "option": recommended(row)})
+    status, answer = t.call(DECIDE, auth=page, method="POST", body={"issue": row["issue"], "option": recommended(row)})
     took = time.time() - asked
     answer = answer if isinstance(answer, dict) else {}
-    mid = {r["decision"]: r for r in decisions(t, sam)["decisions"]}.get(row["decision"], {})
-    again = t.call(DECIDE, auth=sam, method="POST", body={"issue": row["issue"], "option": recommended(row)})[0]
-    issue_status, issue = t.call("/api/holidayrush/morning/issue/" + row["issue"], auth=sam)
+    mid = {r["decision"]: r for r in decisions(t, page)["decisions"]}.get(row["decision"], {})
+    again = t.call(DECIDE, auth=page, method="POST", body={"issue": row["issue"], "option": recommended(row)})[0]
+    issue_status, issue = t.call("/api/holidayrush/morning/issue/" + row["issue"], auth=page)
     t.check(NAME + "SCO closes 28 s late: Decide answers 202 deciding after 25 s; the row is deciding with the option, no error; a second Decide 409; the issue route shows the mark",
             (202, "deciding", True, "deciding", recommended(row), None, 409, 200, recommended(row)),
             (status, answer.get("state"), 25 <= took < 40, mid.get("state"), (mid.get("deciding") or {}).get("option"), mid.get("failed"), again,
              issue_status, ((issue if isinstance(issue, dict) else {}).get("deciding") or {}).get("option")))
-    confirmed, done = wait_decided(t, sam, [row["decision"]], asked)
+    confirmed, done = wait_decided(t, page, [row["decision"]], asked)
     late = done.get(row["decision"], {})
     sco = sco_issue(t, row["issue"])
-    strip = decisions(t, sam)["strip"]
+    strip = decisions(t, page)["strip"]
     t.check(NAME + "SCO closes 28 s late: the keeper decides the row, Sam the resolution user, closed by the workflow action, the strip counts it, no error",
-            (True, "decided", recommended(row), "sam", ("closed", "bpl", "sam"), 1, None),
+            (True, "decided", recommended(row), page[0], ("closed", "bpl", page[0]), 1, None),
             (confirmed is not None and confirmed > 28, late.get("state"), (late.get("decided") or {}).get("option"), (late.get("decided") or {}).get("user"),
              (sco.get("status"), sco.get("resolutionType"), sco.get("resolutionUser")), strip.get("made", 0) - before.get("made", 0), late.get("failed")))
     t.timing(NAME + "SCO closes 28 s late: the row decided after the close (seconds from Decide)", confirmed, 40)
 
     # four Decides of different issues at once: all taken (200, or 202 when SCO closes later than 25 s), all decided by sam
-    status, _, took, d = start_over(t, sam, n)
+    status, _, took, d = start_over(t, page, n)
     four = d["decisions"][:4]
     done = {}
-    go = [threading.Thread(target=lambda r=r: done.setdefault(r["decision"], t.call(DECIDE, auth=sam, method="POST",
+    go = [threading.Thread(target=lambda r=r: done.setdefault(r["decision"], t.call(DECIDE, auth=page, method="POST",
                                                                                      body={"issue": r["issue"], "option": recommended(r)}))) for r in four]
     asked = time.time()
     for g in go:
         g.start()
     for g in go:
         g.join(CONFIRM_LIMIT_S)
-    all_s, got = wait_decided(t, sam, [r["decision"] for r in four], asked)
+    all_s, got = wait_decided(t, page, [r["decision"] for r in four], asked)
     t.check(NAME + "four Decides of different issues at once: all taken (200 or 202), all decided by sam, no error",
-            ([True] * 4, [("decided", "sam", None)] * 4),
+            ([True] * 4, [("decided", page[0], None)] * 4),
             ([done.get(r["decision"], (None,))[0] in (200, 202) for r in four],
              [(got.get(r["decision"], {}).get("state"), (got.get(r["decision"], {}).get("decided") or {}).get("user"), got.get(r["decision"], {}).get("failed"))
               for r in four]))
     t.timing(NAME + "four Decides of different issues at once: all confirmed", all_s, 20)
 
     # leave the decisions open, as after the install
-    status, _, took, d = start_over(t, sam, n)
+    status, _, took, d = start_over(t, page, n)
     t.check(NAME + "Sam's start over at the end: ready, every decision open", (202, True, 0), (status, took is not None, d.get("strip", {}).get("made")))

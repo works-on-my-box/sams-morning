@@ -74,6 +74,7 @@
     scoAnswer: {},   // decision -> the same answer, for the line of its fields
     mine: false,     // this page decided or started over: no "Decided here ... ago"
     readOnly: false, // every demo seat is busy: the buttons are off
+    seat: false,     // the visitor decides on a demo seat of his own, not on Sam's own page
     timer: null
   };
 
@@ -121,8 +122,8 @@
   // the visitor's demo seat: his own (seat), none on a local install (shared), or none free (readOnly)
   function takeSeat() {
     // no answer about the seat: read only until the next read asks again
-    return call("/morning/seat", "POST").then(s => { S.readOnly = !!s && s.mode === "readOnly"; })
-      .catch(e => { if (e.login) throw e; S.readOnly = true; });
+    return call("/morning/seat", "POST").then(s => { S.readOnly = !!s && s.mode === "readOnly"; S.seat = !!s && s.mode === "seat"; })
+      .catch(e => { if (e.login) throw e; S.readOnly = true; S.seat = false; });
   }
   // a seat that is no longer the visitor's (given to another visitor, or freed after 30 minutes): take one again
   const lost = e => e && e.reason === "seatLost" ? takeSeat() : Promise.resolve();
@@ -699,12 +700,18 @@
         d.lateOrdersByStore.slice().sort((a, b) => b.value - a.value).map(s => [s.label, num(s.value)]))),
       el("div", "card", el("h3", null, "Revenue by product"), table([["Product"], ["Revenue", 1]],
         d.revenueByProduct.slice().sort((a, b) => b.value - a.value).map(p => [p.label, usd(p.value)]))));
-    const bi = el("a", null, "Open in IRIS BI");
-    bi.href = d.irisBiDashboard;
-    bi.target = "_blank";
-    bi.rel = "noopener";
-    const links = el("p", "links", link("Monday sheet (PDF)", "#", pdf), bi,
-      cfg.demoLogin ? el("span", "note", "(IRIS sign-in: " + cfg.demoLogin.user + " / " + cfg.demoLogin.password + ")") : null);
+    // IRIS BI and its sign-in only when the API gives the link (not on the open demo, where IRIS BI is not open)
+    let bi = null;
+    if (d.irisBiDashboard) {
+      bi = el("a", null, "Open in IRIS BI");
+      bi.href = d.irisBiDashboard;
+      bi.target = "_blank";
+      bi.rel = "noopener";
+    }
+    // the Monday sheet prints Sam's own page: on a demo seat it does not show the visitor's decisions
+    const sheet = S.seat ? "Monday sheet (PDF) \u{b7} Sam's own page, the morning before any decision" : "Monday sheet (PDF)";
+    const links = el("p", "links", link(sheet, "#", pdf), bi,
+      bi && cfg.demoLogin ? el("span", "note", "(IRIS sign-in: " + cfg.demoLogin.user + " / " + cfg.demoLogin.password + ")") : null);
     const data = d.data ? el("p", "data", "data: " + num(d.data.files) + " files, " + num(d.data.records) + " records, "
       + num(d.data.rejected) + " rejected") : null;
     return [el("h2", null, "Tasks 1\u20134: the warehouse indicators"), tiles, cards, links, data];

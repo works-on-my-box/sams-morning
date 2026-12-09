@@ -12,7 +12,8 @@ Include Ensemble
 /// to a free seat that is ready at once and leaves his seat to be started over; a seat without an action for 30 minutes
 /// is started over and freed. The keeper of the state (HolidayRush.Morning.Keeper) builds and starts over the seats, one
 /// at a time, selectively: a decided issue is deleted and copied again, an issue waiting for the visitor stays. A
-/// request without the cookie is Sam's own page, as with DEMO_SLOTS 0, where nothing here runs.
+/// request without the cookie reads Sam's own page, as with DEMO_SLOTS 0, where nothing here runs; with seats it does
+/// not change it (Required): Decide, the rule and Start over of Sam's own page are for a user who may run the app.
 Class HolidayRush.Morning.Seats
 {
 
@@ -58,6 +59,16 @@ ClassMethod Visitor() As %String
     quit:((n = "") || ($get(^HolidayRush("seats", n, "token")) '= token)) -1
     set ^HolidayRush("seats", n, "seen") = ##class(HolidayRush.Morning.Decisions).Now()
     quit n
+}
+
+/// Decide, the rule or Start over without a seat (<var>seat</var> "", no cookie): with seats it would change Sam's own
+/// page, which every visitor without a seat reads and the Monday sheet prints, so it is refused (403 seatRequired)
+/// unless the user has the resource HolidayRush_Run (the install and the checks). Returns "" when the request goes on
+/// (no seats, the visitor's seat, or a lost seat, which answers 409 seatLost), else [HTTP code, answer].
+ClassMethod Required(seat As %String) As %DynamicArray
+{
+    quit:((seat '= "") || '..Count() || $system.Security.Check("HolidayRush_Run", "USE")) ""
+    quit [403, {"reason": "seatRequired", "error": "On the open demo Decide, the rules and Start over are for a seat of your own: reload the page to take one"}]
 }
 
 /// The answer for a cookie that no longer holds a seat: the page takes a seat again.

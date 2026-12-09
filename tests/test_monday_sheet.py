@@ -12,6 +12,7 @@ import urllib.parse
 from datetime import date
 
 from test_task4_dashboard import sam_login
+from test_morning_numbers import page_login
 from test_task4_dashboard_pdf import PDF, BI, bi_pivot, fetch, number, read_pdf, sections
 
 SHEET = "Holiday Rush/Monday sheet"
@@ -89,6 +90,8 @@ def in_step(t, sam, decided=None):
 
 def run(t):
     sam = sam_login(t)
+    # who decides and starts over on Sam's own page: Sam; with demo seats, the superuser in his place (page_login)
+    actor = page_login(t)
     page, waited = in_step(t, sam)
     numbers = t.get("/api/holidayrush/morning/numbers")
     o, plan, stock = numbers["openOrders"], numbers["plan"], numbers["stock"]
@@ -136,20 +139,20 @@ def run(t):
     row = next((r for r in page["decisions"] if r["type"] == 4 and r["state"] == "open"), None) or next(r for r in page["decisions"] if r["state"] == "open")
     before = by_issues(bi_pivot(t, "Holiday Rush/Decisions as SCO issues.pivot"))
     asked = time.time()
-    status, body = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": row["issue"], "option": row["options"][0]["option"]})
+    status, body = t.call("/api/holidayrush/morning/decide", auth=actor, method="POST", body={"issue": row["issue"], "option": row["options"][0]["option"]})
     page, _ = in_step(t, sam, row["decision"])
     took = time.time() - asked
     _, _, _, tables = sheet_tables(t, sam)
     after = by_issues(tables.get("Decisions as SCO issues", [[""]]))
-    key = ("All decisions", "Decided", sam[0])
+    key = ("All decisions", "Decided", actor[0])
     # 200 once SCO has closed the issue, 202 when SCO closes it later than 25 s (the keeper then decides the row)
-    t.check(NAME + "after one Decide by Sam ({}) the PDF shows one more decision decided by {}".format(row["decision"], sam[0]),
+    t.check(NAME + "after one Decide by Sam ({}) the PDF shows one more decision decided by {}".format(row["decision"], actor[0]),
             (True, before.get(key, 0) + 1), (status in (200, 202), after.get(key, 0)))
     t.timing(NAME + "after one Decide by Sam the PDF follows", took, SYNC_S)
     t.check(NAME + "after the Decide the strip of the PDF = the strip of the page", strip_numbers(page["strip"]), rows_of(tables.get("Decisions today")).get("Today"))
 
     # --- Sam's start over: every decision open again, the sheet with it
-    t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
+    t.call("/api/holidayrush/morning/start-over", auth=actor, method="POST")
     started = time.time()
     while time.time() - started < SYNC_LIMIT_S:
         page = t.get("/api/holidayrush/morning/decisions")

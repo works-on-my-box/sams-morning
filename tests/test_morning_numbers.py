@@ -465,6 +465,16 @@ def sam_login(t):
     return "sam", os.environ.get("SAM_PASSWORD", "holidayrush")
 
 
+def page_login(t):
+    """Who decides, sets the rule and starts over on Sam's own page in the checks: Sam; with demo seats (DEMO_SLOTS above
+    0) Sam's own page changes only for a user who may run the app (a visitor decides on his seat), so the superuser,
+    under the name IRIS gives it as the user who decided ($username)."""
+    status, body = t.call("/api/holidayrush/morning/seats")
+    if status == 200 and isinstance(body, dict) and body.get("seats"):
+        return "SuperUser", "SYS"
+    return sam_login(t)
+
+
 def run(t):
     for label, rules in RULE_SETS:
         check_rule_set(t, label, rules, t.csv, full=not rules)

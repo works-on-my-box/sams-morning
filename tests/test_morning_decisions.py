@@ -19,6 +19,8 @@ opened again by the SCO KPI issue step, open issues waiting for Sam stay, the ru
 The run begins with the full reset (superuser) and Sam's start over, decides as Sam, starts over 30 times in a row,
 starts over at the end, then runs the count again with the same decisions, the last time sent for its KPI issue step to
 begin at second 59, next to SCO's own step at second 0 of each minute: the app's step waits until second 5.
+With demo seats (DEMO_SLOTS above 0) Sam's own page changes only for a user who may run the app: the superuser decides,
+sets the rule and starts over in Sam's place (test_morning_numbers.page_login).
 """
 import json
 import math
@@ -30,7 +32,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_morning_numbers import compute, sam_login  # noqa: E402
+from test_morning_numbers import compute, page_login, sam_login  # noqa: E402
 from test_task3_humidity import kpi_step_faults, second_of_minute  # noqa: E402
 
 KPI = "MorningDecisions"
@@ -310,6 +312,8 @@ def start_over(t, auth, n):
 
 def run(t):
     sam = sam_login(t)
+    # who decides, sets the rule and starts over on Sam's own page: Sam; with demo seats, the superuser (page_login)
+    page = page_login(t)
     as_of = t.as_of
     # the answers of the refresh, the full reset and the humidity feed: each says when its KPI issue step began
     steps = []
@@ -366,17 +370,17 @@ def run(t):
     for attempt in range(1, 6):
         open_uids = sorted(i.get("uid") for i in kpi_issues(t) if i.get("status") != "closed")
         asked = time.time()
-        status, body = t.call("/api/holidayrush/morning/start-over", auth=sam, method="POST")
+        status, body = t.call("/api/holidayrush/morning/start-over", auth=page, method="POST")
         state = decisions(t, sam).get("state")
         meanwhile = None
         if state == "resetting":
-            meanwhile = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
+            meanwhile = t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": open_uids[0] if open_uids else "x", "option": "1"})[0]
         if meanwhile not in (None, 200, 202) or attempt == 5:
             took, listed = wait_ready(t, sam, asked, len(wanted))
             break
         print("note: {}the keeper had ended Sam's start over before {} came; Sam starts over and the scenario runs again (attempt {} of 5)".format(
             NAME, "the list" if meanwhile is None else "the Decide (it took the issue: {})".format(meanwhile), attempt + 1))
-        start_over(t, sam, len(wanted))
+        start_over(t, page, len(wanted))
     issues = [i for i in kpi_issues(t) if i.get("status") != "closed"]
     by_key = {i.get("impactedObjectId"): i for i in issues}
     t.check(NAME + "Sam's start over: 202 resetting, Decide meanwhile 409, ready, the open issues waiting for Sam kept",
@@ -540,7 +544,7 @@ def run(t):
         # the rule changes the recommended option at once: SCO is not called, no new analysis
         for rule in ("cheapest", "customer first"):
             asked = time.time()
-            status, _ = t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body={"priority": rule})
+            status, _ = t.call("/api/holidayrush/morning/rules", auth=page, method="POST", body={"priority": rule})
             took = time.time() - asked
             now = decisions(t, sam)
             r = {x["decision"]: x for x in now["decisions"]}.get(key, {})
@@ -552,7 +556,7 @@ def run(t):
             t.timing(NAME + key + ": rule priority '{}': the answer (SCO is not called)".format(rule), took, 0.3)
         bad = {"another value": {"priority": "fastest"}, "another key": {"priority": "cheapest", "delay": "normal"}, "no body": None, "a list": ["cheapest"]}
         t.check_map(NAME + "rule priority: another value or another body: 400", {n: 400 for n in bad},
-                    {n: t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body=b)[0] for n, b in bad.items()})
+                    {n: t.call("/api/holidayrush/morning/rules", auth=page, method="POST", body=b)[0] for n, b in bad.items()})
 
         # Sam's page shows what SCO holds
         row = {r["decision"]: r for r in decisions(t, sam)["decisions"]}.get(key, {})
@@ -580,7 +584,7 @@ def run(t):
 
         # a choice that is not an option of the analysis is refused before SCO sees it; the issue still waits for Sam
         bad = {"Cancelled": "Cancelled", "9": "9", "empty": "", "300 characters": "1" * 300, "not a string": {"n": 1}}
-        answers = {n: t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": v}) for n, v in bad.items()}
+        answers = {n: t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": uid, "option": v}) for n, v in bad.items()}
         t.check_map(NAME + key + ": Decide with a choice that is not an option of the analysis: 400 from the app, not from SCO",
                     {n: (400, "badRequest" if n in ("empty", "not a string") else "notAnOption", False) for n in bad},
                     {n: (s, b.get("reason") if isinstance(b, dict) else None, isinstance(b, dict) and "sco" in b) for n, (s, b) in answers.items()})
@@ -590,14 +594,14 @@ def run(t):
         bad = {"65 characters": "A" * 65, "markup": "<b>x", "quote": "1' OR '1'='1", "unknown": "00000000-0000-0000-0000-000000000000"}
         t.check_map(NAME + "Decide and the issue route with an issue that is not a decision issue: 400, unknown 404",
                     {n: (404, 404) if n == "unknown" else (400, 400) for n in bad},
-                    {n: (t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": v, "option": "1"})[0],
+                    {n: (t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": v, "option": "1"})[0],
                          t.call("/api/holidayrush/morning/issue/" + urllib.parse.quote(v, safe=""), auth=sam)[0]) for n, v in bad.items()})
 
         # Decide: the last button is Sam's; SCO takes about 5 s, the page does not wait for it
         before = decisions(t, sam)["strip"]
         option = rec[0] if rec else "1"
         done = {}
-        first = threading.Thread(target=lambda: done.setdefault("answer", t.call("/api/holidayrush/morning/decide", auth=sam, method="POST",
+        first = threading.Thread(target=lambda: done.setdefault("answer", t.call("/api/holidayrush/morning/decide", auth=page, method="POST",
                                                                                    body={"issue": uid, "option": option})))
         began = time.time()
         first.start()
@@ -608,13 +612,13 @@ def run(t):
         asked = time.time()
         mine_status, mine = t.call("/api/holidayrush/morning/issue/" + uid, auth=sam)
         issue_s = time.time() - asked
-        second = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})[0]
+        second = t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": uid, "option": option})[0]
         first.join(CONFIRM_LIMIT_S)
         status, answer = done.get("answer", (None, {}))
         row = {r["decision"]: r for r in mid["decisions"]}.get(key, {})
         strip = mid["strip"]
         t.check(NAME + key + ": 1 s into Decide the list answers, the row is deciding with the option, the strip counts it as decided",
-                ("deciding", option, "sam", f["baskets"], f["baskets"], 1),
+                ("deciding", option, page[0], f["baskets"], f["baskets"], 1),
                 (row.get("state"), (row.get("deciding") or {}).get("option"), (row.get("deciding") or {}).get("user"),
                  before.get("withoutDecision", {}).get("baskets", 0) - strip.get("withoutDecision", {}).get("baskets", 0),
                  strip.get("decidedWaiting", {}).get("baskets", 0) - before.get("decidedWaiting", {}).get("baskets", 0),
@@ -635,7 +639,7 @@ def run(t):
         sco = sco_issue(t, uid)
         a = sco.get("latestAnalysis") or {}
         t.check(NAME + key + ": SCO issue closed by the workflow action, Sam as the resolution user",
-                ("closed", "bpl", "sam", "completed", option),
+                ("closed", "bpl", page[0], "completed", option),
                 (sco.get("status"), sco.get("resolutionType"), sco.get("resolutionUser"), a.get("status"), a.get("actionTaken")))
         after = decisions(t, sam)
         strip = after["strip"]
@@ -650,9 +654,9 @@ def run(t):
         t.check(NAME + key + ": decided, waiting carries what today's choices close and the earliest next order they leave",
                 (covered, next_by), (strip.get("decidedWaiting", {}).get("coveredToday"), strip.get("decidedWaiting", {}).get("nextOrderBy")))
         row = {r["decision"]: r for r in after["decisions"]}.get(key, {})
-        t.check(NAME + key + ": the row is decided by Sam", ("decided", option, "sam"),
+        t.check(NAME + key + ": the row is decided by Sam", ("decided", option, page[0]),
                 (row.get("state"), (row.get("decided") or {}).get("option"), (row.get("decided") or {}).get("user")))
-        status, _ = t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": uid, "option": option})
+        status, _ = t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": uid, "option": option})
         t.check(NAME + key + ": a decided issue takes no second choice: 409", 409, status)
         status, again = kpi_call(t, steps, "/api/holidayrush/morning/refresh")
         kpi = again.get("kpiIssues", {}) if isinstance(again, dict) else {}
@@ -663,8 +667,8 @@ def run(t):
 
     # Sam starts over: every decided decision opens again with a new issue and analysis, the rules go back to their
     # defaults; Sam's process does not run the SCO KPI issue step (the keeper runs it)
-    t.call("/api/holidayrush/morning/rules", auth=sam, method="POST", body={"priority": "cheapest"})
-    status, _, took, d = start_over(t, sam, len(wanted))
+    t.call("/api/holidayrush/morning/rules", auth=page, method="POST", body={"priority": "cheapest"})
+    status, _, took, d = start_over(t, page, len(wanted))
     now = {r["decision"]: r.get("issue") for r in d["decisions"]}
     t.check(NAME + "Sam's start over after deciding every decision: ready, a new issue for each, the decided ones deleted, the rules back to customer first",
             (202, True, sorted(decided), [], "customer first", 0),
@@ -679,7 +683,7 @@ def run(t):
     two = d["decisions"][:2]
     if len(two) == 2:
         done = {}
-        go = [threading.Thread(target=lambda r=r: done.setdefault(r["decision"], t.call("/api/holidayrush/morning/decide", auth=sam, method="POST",
+        go = [threading.Thread(target=lambda r=r: done.setdefault(r["decision"], t.call("/api/holidayrush/morning/decide", auth=page, method="POST",
               body={"issue": r["issue"], "option": [o.get("option") for o in r["options"] if o.get("recommended")][0]}))) for r in two]
         asked = time.time()
         for g in go:
@@ -688,11 +692,11 @@ def run(t):
             g.join(CONFIRM_LIMIT_S)
         both_s, rows = wait_decided(t, sam, [r["decision"] for r in two], asked)
         t.check(NAME + "two Decides of different issues at once: both taken (200 or 202), both decided by sam",
-                ([True, True], [("decided", "sam"), ("decided", "sam")]),
+                ([True, True], [("decided", page[0]), ("decided", page[0])]),
                 ([done.get(r["decision"], (None,))[0] in (200, 202) for r in two],
                  [(rows.get(r["decision"], {}).get("state"), (rows.get(r["decision"], {}).get("decided") or {}).get("user")) for r in two]))
         t.timing(NAME + "two Decides of different issues at once: both confirmed", both_s, 16)
-        start_over(t, sam, len(wanted))
+        start_over(t, page, len(wanted))
 
     # 30 start overs in a row, Sam deciding the top decision before every tenth: each ready within 10 s (and the wait for
     # SCO's own KPI issue step), never two open issues for one decision
@@ -701,8 +705,8 @@ def run(t):
         if k % 10 == 0 and wanted:
             top = (decisions(t, sam)["decisions"] or [{}])[0]
             pick = [o.get("option") for o in top.get("options", []) if o.get("recommended")]
-            t.call("/api/holidayrush/morning/decide", auth=sam, method="POST", body={"issue": top.get("issue"), "option": pick[0] if pick else "1"})
-        status, _, took, d = start_over(t, sam, len(wanted))
+            t.call("/api/holidayrush/morning/decide", auth=page, method="POST", body={"issue": top.get("issue"), "option": pick[0] if pick else "1"})
+        status, _, took, d = start_over(t, page, len(wanted))
         took_all.append(took)
         if k % 10 == 0:
             after_one.append(took)
@@ -742,7 +746,7 @@ def run(t):
     t.check(NAME + "Sam cannot run the humidity feed: 403", 403, t.call("/api/holidayrush/humidity/run?replay=sample", auth=sam, method="POST")[0])
 
     # leave the decisions open, as after the install
-    status, _, took, d = start_over(t, sam, len(wanted))
+    status, _, took, d = start_over(t, page, len(wanted))
     t.check(NAME + "Sam's start over at the end: ready, every decision open", (202, True, 0), (status, took is not None, d.get("strip", {}).get("made")))
 
     # a run with the same decisions leaves their facts in the cube of the KPI as they are: SCO's task of every minute runs
