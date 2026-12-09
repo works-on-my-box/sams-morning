@@ -51,7 +51,8 @@ ClassMethod Delete(uid As %String) As %DynamicObject
 {
     new $roles, %request, %response
     set io = ..Enter(uid), err = "", result = ""
-    try { set result = ##class(SC.Core.API.Data.IssueApiImpl).DeleteIssue(uid) } catch ex { set err = ex }
+    // probe C12-0: the purchase order of the issue (HolidayRush.Morning.Order) goes with it; none: SCO answers 404
+    try { do ##class(SC.Core.API.Data.PurchaseOrderApiImpl).DeletePurchaseOrder(##class(HolidayRush.Morning.Order).#PREFIX_uid) set result = ##class(SC.Core.API.Data.IssueApiImpl).DeleteIssue(uid) } catch ex { set err = ex }
     quit ..Leave(io, err, result)
 }
 

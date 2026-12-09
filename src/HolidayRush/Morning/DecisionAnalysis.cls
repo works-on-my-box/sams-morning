@@ -64,6 +64,15 @@ XData BPL [ XMLNamespace = "http://www.intersystems.com/bpl" ]
 </response>
 </call>
 <sync name='waitSam' calls='askSam' type='all' xpos='200' ypos='650' />
+<code name='act' xpos='200' ypos='725' ><![CDATA[
+ // probe C12-0: Sam's choice of an order becomes a purchase order in SCO (decisions of type 1, options with units)
+ if context.choice '= "Cancelled" {
+   set t = $zh
+   set sc = ##class(HolidayRush.Morning.Order).Place(request.issueId, request.issueAnalysisId, context.choice, .uid)
+   set ^HolidayRush("c12probe", request.issueId) = $lb($zh - t, uid, $select($$$ISOK(sc): "ok", 1: $system.Status.GetErrorText(sc)), $ztimestamp)
+   $$$ThrowOnError(sc)
+ }
+]]></code>
 <code name='close' xpos='200' ypos='800' ><![CDATA[
  // SCO closes the issue with the workflow action; a task cancelled by SCO (closing the issue cancels it) ends here
  if context.choice '= "Cancelled" {

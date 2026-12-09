@@ -140,7 +140,7 @@ for l in supl:
 purchases = []
 for l in pol:
     p = po.get(l["purchaseOrderId"])
-    if not p or str(p["orderStatus"]).upper() not in ("OPEN", "PARTIALSHIP"):
+    if not p or str(p["orderStatus"]).upper() not in ("OPEN", "PARTIALSHIP") or str(p["uid"]).startswith("HolidayRush-"):
         continue
     q = num(l["quantity"]) - shipped_po_line[l["uid"]]
     if q > 0:
