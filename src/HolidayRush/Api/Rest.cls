@@ -12,6 +12,8 @@
 /// /morning/full-reset — every issue of the decisions closed, deleted and opened again (HolidayRush_Run, not Sam's).
 /// POST /morning/refresh — the count and the SCO KPI issue step now (HolidayRush_Run, not Sam's). POST
 /// /morning/close-delay {"seconds": n} — for the checks: SCO's close of the next decided issue waits n s (HolidayRush_Run).
+/// POST /morning/count-hold {"seconds": n} — for the checks: the lock of the counts of /morning/numbers held n s, as a
+/// long count would hold it (HolidayRush_Run).
 /// POST /morning/seat — the visitor's demo seat when the app runs with DEMO_SLOTS above 0 (HolidayRush.Morning.Seats):
 /// {"mode": "seat"} with a cookie, {"mode": "readOnly"} when every seat is busy, {"mode": "shared"} without seats. With
 /// the cookie the decisions, Decide, the rules, the issue answer and Start over are those of the visitor's seat (another
@@ -37,6 +39,12 @@ Parameter CHARSET = "utf-8";
 
 Parameter MINDAYS = 21;
 
+/// Seconds a request for a count of /morning/numbers waits while another count runs, before 429.
+Parameter COUNTWAIT = 5;
+
+/// Answers of /morning/numbers kept at most (each set of rules and asOf is one).
+Parameter KEEP = 64;
+
 XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 {
 <Routes>
@@ -52,6 +60,7 @@ XData UrlMap [ XMLNamespace = "http://www.intersystems.com/urlmap" ]
 <Route Url="/morning/full-reset" Method="POST" Call="MorningFullReset"/>
 <Route Url="/morning/refresh" Method="POST" Call="MorningRefresh"/>
 <Route Url="/morning/close-delay" Method="POST" Call="MorningCloseDelay"/>
+<Route Url="/morning/count-hold" Method="POST" Call="MorningCountHold"/>
 <Route Url="/morning/seat" Method="POST" Call="MorningSeat"/>
 <Route Url="/morning/seats" Method="GET" Call="MorningSeats"/>
 <Route Url="/morning/seats" Method="POST" Call="MorningSeatsManage"/>
@@ -64,8 +73,8 @@ ClassMethod NextLot() As %Status
     set item = $get(%request.Data("item", 1))
     if item = "" quit ..Reply(400, {"reason": "badRequest", "error": "item is required, e.g. /lots/next?item=PART003"})
     set asOf = $get(%request.Data("asOf", 1), ##class(HolidayRush.AsOf).Date())
-    set asOfH = $select(asOf ? 4N1"-"2N1"-"2N: $zdateh(asOf, 3, , , , , , , -1), 1: -1)
-    if asOfH = -1 quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11"})
+    set asOfH = ..DateH(asOf)
+    if asOfH = -1 quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11, from 2000 to 2100"})
     set minDays = $get(%request.Data("minDays", 1), ..#MINDAYS)
     if minDays '? 1.4N quit ..Reply(400, {"reason": "badRequest", "error": "minDays must be a whole number of days, e.g. 21"})
     set location = $get(%request.Data("location", 1))
@@ -211,11 +220,17 @@ ClassMethod Dashboard() As %Status
 /// GET /morning/numbers — the usable stock count by date for asOf (default: the app's asOf) and the rules:
 /// delay cautious (default: the supplier's 80th percentile delay) or normal (its median), partial 1 (default: the rest
 /// of partly shipped store orders counts) or 0, netting consume or add (open orders inside or on top of the plan),
-/// detail 1 for every order and lot. Errors: 400 bad parameter.
+/// detail 1 for every order and lot (2: and the exact numbers). The answer of each set of these is kept until the data is
+/// loaded again (HolidayRush.Setup.Run): a second request reads it. One count runs at a time: a request for another one
+/// waits for it up to COUNTWAIT seconds, then gets 429. On the open demo (Demo) asOf is one of the two days of the data,
+/// the app's asOf or Friday's snapshot. Errors: 400 bad parameter, 429 another count is running.
 ClassMethod MorningNumbers() As %Status
 {
     set asOf = $get(%request.Data("asOf", 1), ##class(HolidayRush.AsOf).Date())
-    if '((asOf ? 4N1"-"2N1"-"2N) && ($zdateh(asOf, 3, , , , , , , -1) '= -1)) quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11"})
+    if ..DateH(asOf) = -1 quit ..Reply(400, {"reason": "badRequest", "error": "asOf must be a date like 2026-12-11, from 2000 to 2100"})
+    set days = $lb(##class(HolidayRush.AsOf).#SNAPSHOTDATE)
+    if '$listfind(days, ##class(HolidayRush.AsOf).Date()) set days = days_$lb(##class(HolidayRush.AsOf).Date())
+    if ..Demo() && '$listfind(days, asOf) quit ..Reply(400, {"reason": "badRequest", "error": ("On the open demo asOf is "_$listtostring(days, " or "))})
     set delay = $get(%request.Data("delay", 1), "cautious")
     if '$listfind($lb("normal", "cautious"), delay) quit ..Reply(400, {"reason": "badRequest", "error": "delay must be normal or cautious"})
     set partial = $get(%request.Data("partial", 1), 1)
@@ -223,16 +238,38 @@ ClassMethod MorningNumbers() As %Status
     set netting = $get(%request.Data("netting", 1), "consume")
     if '$listfind($lb("consume", "add"), netting) quit ..Reply(400, {"reason": "badRequest", "error": "netting must be consume or add"})
     set detail = $get(%request.Data("detail", 1), 0)
-    set json = "", error = ""
-    try {
-        set json = ##class(HolidayRush.Morning.UsableStock).Count(asOf, delay, +partial, netting, +detail)
-    } catch ex {
-        set error = ex.DisplayString()
+    if '$listfind($lb("0", "1", "2"), detail) quit ..Reply(400, {"reason": "badRequest", "error": "detail must be 0, 1 or 2"})
+    set key = asOf_" "_delay_" "_partial_" "_netting_" "_detail, error = ""
+    set json = $get(^HolidayRush("numbers", key))
+    if json = "" {
+        lock +^HolidayRush("numbers"):..#COUNTWAIT
+        if '$test quit ..Reply(429, {"reason": "busy", "error": "Another count is running: try again in a few seconds"})
+        // the count of this set may have come while this request waited
+        set json = $get(^HolidayRush("numbers", key))
+        if json = "" {
+            try {
+                set json = ##class(HolidayRush.Morning.UsableStock).Count(asOf, delay, +partial, netting, +detail)
+                // up to KEEP answers are kept: when they are all taken, they go and the keeping starts again
+                if $get(^HolidayRush("numbers")) >= ..#KEEP kill ^HolidayRush("numbers")
+                set ^HolidayRush("numbers", key) = json, ^HolidayRush("numbers") = $get(^HolidayRush("numbers")) + 1
+            } catch ex {
+                set json = "", error = ex.DisplayString()
+            }
+        }
+        lock -^HolidayRush("numbers")
     }
     if error '= "" quit ..Reply(500, {"error": (error)})
     set %response.Status = "200 OK"
     write json
     quit $$$OK
+}
+
+/// The day ($horolog) of a date YYYY-MM-DD from 2000 to 2100, or -1.
+ClassMethod DateH(date As %String) As %Integer
+{
+    quit:'(date ? 4N1"-"2N1"-"2N) -1
+    quit:(($extract(date, 1, 4) < 2000) || ($extract(date, 1, 4) > 2100)) -1
+    quit $zdateh(date, 3, , , , , , , -1)
 }
 
 /// GET /morning/decisions — the decisions of Sam's page and the strip of numbers, from the SCO issues of the KPI
@@ -330,6 +367,27 @@ ClassMethod MorningCloseDelay() As %Status
     quit ..Reply(answer.%Get(0), answer.%Get(1))
 }
 
+/// POST /morning/count-hold {"seconds": n} — for the checks of /morning/numbers: holds the lock of its counts n seconds
+/// (1 to 10), as a long count would, then answers; meanwhile a new count waits COUNTWAIT seconds and gets 429, a kept
+/// answer comes at once (HolidayRush_Run).
+ClassMethod MorningCountHold() As %Status
+{
+    if '$system.Security.Check("HolidayRush_Run", "USE") quit ..Reply(403, {"error": "Holding the count is for the checks: it needs the resource HolidayRush_Run"})
+    set body = $select($isobject(%request.Content): %request.Content.Read(), 1: "")
+    try {
+        set body = {}.%FromJSON(body)
+    } catch {
+        set body = ""
+    }
+    set seconds = $select($isobject(body) && (body.%ClassName(1) = "%Library.DynamicObject"): body.seconds, 1: "")
+    if $isobject(seconds) || (seconds '? 1.2N) || (seconds < 1) || (seconds > 10) quit ..Reply(400, {"reason": "badRequest", "error": "seconds is a whole number from 1 to 10"})
+    lock +^HolidayRush("numbers"):..#COUNTWAIT
+    if '$test quit ..Reply(429, {"reason": "busy", "error": "Another count is running: try again in a few seconds"})
+    hang seconds
+    lock -^HolidayRush("numbers")
+    quit ..Reply(200, {"held": (+seconds)})
+}
+
 /// POST /morning/seat — the visitor's demo seat (HolidayRush.Morning.Seats.Take).
 ClassMethod MorningSeat() As %Status
 {
@@ -406,7 +464,7 @@ ClassMethod OnPreDispatch(pUrl As %String, pMethod As %String, ByRef pContinue A
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status
 {
-    set %response.Status = $case(code, 200: "200 OK", 202: "202 Accepted", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", 409: "409 Conflict", 504: "504 Gateway Timeout", : "500 Internal Server Error")
+    set %response.Status = $case(code, 200: "200 OK", 202: "202 Accepted", 400: "400 Bad Request", 403: "403 Forbidden", 404: "404 Not Found", 409: "409 Conflict", 429: "429 Too Many Requests", 504: "504 Gateway Timeout", : "500 Internal Server Error")
     write body.%ToJSON()
     quit $$$OK
 }

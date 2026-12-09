@@ -35,6 +35,8 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     kill ^HolidayRush("snapshot"), ^HolidayRush("snapshotIds"), ^HolidayRush("snapshotPastDue"), ^HolidayRush("weekend")
     if ^HolidayRush("dataset") = "monday" do ##class(HolidayRush.Morning.Baseline).Snapshot(root_"/dataset")
     set loaded = ##class(HolidayRush.Data.Loader).LoadAll(root_$select(dataset = "snapshot": "/dataset", 1: "/dataset-monday"))
+    // the answers of GET /morning/numbers kept for the data before
+    kill ^HolidayRush("numbers")
     write "Loading CrunchCo data (", ^HolidayRush("dataset"), ", asOf ", ^HolidayRush("asOf"), "): ", loaded, !
     do ##class(HolidayRush.Morning.Baseline).Today(loaded)
     do ..BuildCubes()
