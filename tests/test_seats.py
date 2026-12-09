@@ -3,7 +3,9 @@
 own. Two seats decide differently and each keeps its own numbers; an issue of another seat or of Sam's own page is
 refused; Start over on one seat leaves the other as it was; with every seat taken a new visitor gets the seat of a
 visitor gone for more than 10 minutes (started over first) or a read-only page. Without a seat cookie Sam's own page is
-read only (Decide, the rule, Start over: 403 seatRequired), except for the superuser. Without seats (DEMO_SLOTS 0, the
+read only (Decide, the rule, Start over: 403 seatRequired), except for the superuser. Start over on a seat with nothing
+of the visitor's own keeps him on it; one address (CF-Connecting-IP) holds up to 4 seats; a seat whose visitor sent no
+request with its cookie goes to the next visitor after 20 s. Without seats (DEMO_SLOTS 0, the
 default) the seat answer is "shared" and a seat cookie changes no answer. With seats, the run frees them at the start and
 at the end (superuser) and waits until they are ready.
 """
@@ -29,15 +31,19 @@ NAME = "C6 seats: "
 class Visitor:
     """A browser of Sam's page: his login and the cookie of his seat."""
 
-    def __init__(self, login, cookie=None):
+    def __init__(self, login, cookie=None, ip=None):
         self.auth = "Basic " + base64.b64encode(":".join(login).encode()).decode() if login else None
         self.cookie = cookie
         self.set_cookie = None
+        # the visitor's address as the demo's proxy passes it on (CF-Connecting-IP), or none (a local install)
+        self.ip = ip
 
     def call(self, path, method="GET", body=None):
         headers = {}
         if self.auth:
             headers["Authorization"] = self.auth
+        if self.ip:
+            headers["CF-Connecting-IP"] = self.ip
         if self.cookie:
             headers["Cookie"] = COOKIE + "=" + self.cookie
         data = None
@@ -256,6 +262,45 @@ def run(t):
     t.check(NAME + "the new visitor's seat: nothing decided", (0, "ready"), (dl["strip"]["made"], dl["state"]))
     t.check(NAME + "the gone visitor's cookie no longer holds the seat: 409 seatLost", (409, "seatLost"),
             (lambda r: (r[0], r[1].get("reason")))(b.call("/morning/decisions")))
+
+    # Start over on a seat with nothing of the visitor's own (no decision, the rule as it was; a Decide refused as not an
+    # option changes nothing): he stays, nothing is queued
+    t.call(API + "/morning/seats", method="POST", body={"action": "free"})
+    wait_ready(t)
+    clean = Visitor(sam)
+    got = clean.take()[1]
+    top_c = clean.decisions()["decisions"][0]
+    refused = clean.call("/morning/decide", "POST", {"issue": top_c["issue"], "option": "9"})
+    status, answer = clean.call("/morning/start-over", "POST")
+    row = next((x for x in seats(t)["list"] if x["seat"] == got.get("seat")), {})
+    t.check(NAME + "Start over on a seat with no decision or rule of the visitor's (a Decide refused as not an option before it): 200, he stays on it, it is not started over",
+            ((400, "notAnOption"), 200, "ready", got.get("seat"), "ready", False),
+            ((refused[0], refused[1].get("reason") if isinstance(refused[1], dict) else None), status, answer.get("state"), answer.get("seat"), row.get("state"), row.get("queued")))
+
+    # one address of the visitors (CF-Connecting-IP, set by the demo's proxy) holds up to 4 seats; another address and a
+    # request without the header (a local install, the demo's own watch) get theirs
+    same = [Visitor(sam, ip="203.0.113.7") for _ in range(5)]
+    modes = [v.take()[1].get("mode") for v in same]
+    t.check(NAME + "one address holds up to 4 seats: the fifth visitor from it reads only; another address and a request without the header get a seat",
+            (["seat"] * 4 + ["readOnly"], "seat", "seat"),
+            (modes, Visitor(sam, ip="198.51.100.9").take()[1].get("mode"), Visitor(sam).take()[1].get("mode")))
+
+    # every seat taken: a seat whose visitor has sent no request with its cookie since he got it goes to the next visitor
+    # 20 s later; a seat in use, only after 10 minutes
+    t.call(API + "/morning/seats", method="POST", body={"action": "free"})
+    wait_ready(t)
+    holders = [Visitor(sam) for _ in range(count)]
+    taken = [v.take()[1].get("seat") for v in holders]
+    for v in holders[1:]:
+        v.decisions()
+    newcomer = Visitor(sam)
+    first = newcomer.take()[1].get("mode")
+    for n in taken[:2]:
+        t.call(API + "/morning/seats", method="POST", body={"action": "idle", "seat": n, "minutes": 1})
+    then = newcomer.take()[1]
+    t.check(NAME + "every seat taken: the next visitor reads only; a minute later he gets the seat whose visitor sent no request with its cookie, not one in use",
+            ("readOnly", "seat", taken[0], (409, "seatLost")),
+            (first, then.get("mode"), then.get("seat"), (lambda r: (r[0], r[1].get("reason") if isinstance(r[1], dict) else None))(holders[0].call("/morning/decisions"))))
 
     # the seats free and ready again for the next checks
     t.call(API + "/morning/seats", method="POST", body={"action": "free"})

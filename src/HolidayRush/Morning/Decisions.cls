@@ -326,12 +326,10 @@ ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "")
         set refused = ##class(HolidayRush.Morning.Seats).Owns(seat, issueUid, .id)
         if $isobject(refused) quit refused
         if ##class(HolidayRush.Morning.Seats).State(seat) = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
-        do ##class(HolidayRush.Morning.Seats).Touch(seat)
     } else {
         &sql(SELECT ID INTO :id FROM SC_Data.Issue WHERE uid = :issueUid AND triggerType = 'KPI' AND triggerObjectId = :kpi)
         if id = "" quit [404, {"error": ("No decision issue "_issueUid)}]
         if ##class(HolidayRush.Morning.Keeper).State() = "resetting" quit [409, {"error": "Start over is running", "state": "resetting"}]
-        do ##class(HolidayRush.Morning.Keeper).Touch()
     }
     // one Decide per issue at a time: the lock is held until SCO has confirmed
     lock +^HolidayRush("deciding", issueUid):0
@@ -344,7 +342,7 @@ ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "")
         if ..Deciding(issueUid) '= "" {
             set answer = [409, {"error": ("Issue "_issueUid_" is being decided"), "state": "deciding"}]
         } else {
-            set keep = 0, answer = ..DecideHeld(issueUid, id, option, begin), keep = (answer.%Get(0) = 202)
+            set keep = 0, answer = ..DecideHeld(issueUid, id, option, begin, seat), keep = (answer.%Get(0) = 202)
         }
     } catch ex {
         set answer = [500, {"error": (ex.DisplayString())}]
@@ -357,8 +355,9 @@ ClassMethod Decide(issueUid As %String, option As %String, seat As %String = "")
 }
 
 /// Decide with the lock of the issue held: the checks against SCO's answer for the issue, the deciding mark, the SCO
-/// call and the wait for the issue to close.
-ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, begin As %Numeric) As %DynamicArray [ Private ]
+/// call and the wait for the issue to close. The page (<var>seat</var>, "" for Sam's own) counts as changed (Touch) only
+/// once the choice is an option of the issue's analysis.
+ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, begin As %Numeric, seat As %String) As %DynamicArray [ Private ]
 {
     set sco = ##class(HolidayRush.Morning.ScoCalls).Issue(issueUid)
     if (sco.status = "closed") || (..AnalysisStatus(sco) '= "workflow") quit [409, {"error": ("Issue "_issueUid_" does not wait for a decision"), "issueStatus": (sco.status), "analysisStatus": (..AnalysisStatus(sco))}]
@@ -368,6 +367,11 @@ ClassMethod DecideHeld(issueUid As %String, id As %Integer, option As %String, b
     set found = 0, iter = options.%GetIterator()
     while iter.%GetNext(, .n) { if n = option set found = 1 }
     if 'found quit [400, {"reason": "notAnOption", "error": "option is the number of an option of the issue's analysis", "options": (options)}]
+    if seat '= "" {
+        do ##class(HolidayRush.Morning.Seats).Touch(seat)
+    } else {
+        do ##class(HolidayRush.Morning.Keeper).Touch()
+    }
     // the mark: until SCO confirms, every reader of the list sees the row as deciding and the strip counts it as decided
     // (with SCO's answer for the issue as it is now: SCO holds that answer until it has closed the issue)
     kill ^HolidayRush("decideFailed", issueUid)

@@ -6,10 +6,13 @@ Include Ensemble
 /// issue: trigger BPL, trigger object "MorningDecisions seat N", the decision as its impacted object, analysed by the
 /// same business process as Sam's issues; the options of a decision are counted once per decision, day of the data and
 /// forecast and kept for every seat. The page takes a seat (POST /morning/seat): a free one at once; with none free, the
-/// seat whose visitor has not been seen for more than 10 minutes (started over first when it has decisions); with none
-/// of those, the page is read only. The seat is a random mark in a cookie, no personal data; the decisions, the rule and
+/// seat whose visitor has not been seen for more than 10 minutes (started over first when it has decisions), or one
+/// whose visitor has sent no request with its cookie for 20 s since he got it; with none of those, the page is read only.
+/// One address of the visitors (CF-Connecting-IP, which the demo's proxy sets) holds up to 4 seats. The seat is a random
+/// mark in a cookie, no personal data (the address is kept as a hash, with the seat); the decisions, the rule and
 /// the issue answers of a seat take only the seat's own issues (another seat's issue: 403). Start over moves the visitor
-/// to a free seat that is ready at once and leaves his seat to be started over; a seat without an action for 30 minutes
+/// to a free seat that is ready at once and leaves his seat to be started over (a seat without a decision or a rule of
+/// its own stays as it is); a seat without an action for 30 minutes
 /// is started over and freed. The keeper of the state (HolidayRush.Morning.Keeper) builds and starts over the seats, one
 /// at a time, selectively: a decided issue is deleted and copied again, an issue waiting for the visitor stays. A
 /// request without the cookie reads Sam's own page, as with DEMO_SLOTS 0, where nothing here runs; with seats it does
@@ -26,6 +29,14 @@ Parameter IDLEMINUTES = 10;
 
 /// Minutes without an action (Decide, a rule, Start over) after which a seat is started over and freed.
 Parameter FREEMINUTES = 30;
+
+/// Seconds after which a seat whose visitor has sent no request with its cookie since he got it may go to a new visitor
+/// when no seat is free (a client that keeps no cookie, a link preview).
+Parameter UNUSEDSECONDS = 20;
+
+/// Seats one address of the visitors holds at most (CF-Connecting-IP; the people of one office behind one address each
+/// get a morning of their own).
+Parameter PERADDRESS = 4;
 
 Parameter MAXSEATS = 50;
 
@@ -57,7 +68,8 @@ ClassMethod Visitor() As %String
     quit:(token = "") ""
     set n = $select(..IsToken(token): $get(^HolidayRush("seatToken", token)), 1: "")
     quit:((n = "") || ($get(^HolidayRush("seats", n, "token")) '= token)) -1
-    set ^HolidayRush("seats", n, "seen") = ##class(HolidayRush.Morning.Decisions).Now()
+    // seen now; and used: its visitor keeps the cookie
+    set ^HolidayRush("seats", n, "seen") = ##class(HolidayRush.Morning.Decisions).Now(), ^HolidayRush("seats", n, "used") = 1
     quit n
 }
 
@@ -78,8 +90,9 @@ ClassMethod Lost() As %DynamicArray
 }
 
 /// POST /morning/seat: the seat of the visitor. Without seats {"mode": "shared"}; his seat when the cookie holds one;
-/// else a free seat (ready first), else the seat whose visitor has not been seen for the longest time when that is more
-/// than 10 minutes; {"mode": "seat", "seat", "seats", "state"} with the cookie. None: {"mode": "readOnly"} and the
+/// else a free seat (ready first), else of the seats whose visitor has not been seen for more than 10 minutes, or has
+/// sent no request with its cookie for 20 s since he got it, the one seen longest ago; {"mode": "seat", "seat", "seats",
+/// "state"} with the cookie. None, or 4 seats held from the visitor's address already: {"mode": "readOnly"} and the
 /// cookie cleared. Needs the resource HolidayRush_Decide. Returns [HTTP code, answer].
 ClassMethod Take() As %DynamicArray
 {
@@ -90,24 +103,28 @@ ClassMethod Take() As %DynamicArray
     lock +^HolidayRush("seats"):5
     if '$test quit [409, {"reason": "busy", "error": "The demo seats are busy, try again"}]
     if seat < 1 {
-        set seat = "", building = ""
-        for n = 1:1:count {
-            continue:($get(^HolidayRush("seats", n, "token")) '= "")
-            if $get(^HolidayRush("seats", n, "state")) = "ready" set seat = n quit
-            if building = "" set building = n
-        }
-        if seat = "" set seat = building
-        if seat = "" {
-            // the seat whose visitor has not been seen for the longest time, if longer than 10 minutes
+        set seat = "", building = "", from = ..From()
+        if (from = "") || (..Held(from) < ..#PERADDRESS) {
             for n = 1:1:count {
-                set seen = $get(^HolidayRush("seats", n, "seen"), 0)
-                continue:(now - seen <= (..#IDLEMINUTES * 60))
-                if (seat = "") || (seen < $get(^HolidayRush("seats", seat, "seen"), 0)) set seat = n
+                continue:($get(^HolidayRush("seats", n, "token")) '= "")
+                if $get(^HolidayRush("seats", n, "state")) = "ready" set seat = n quit
+                if building = "" set building = n
             }
-            // its decisions are not the new visitor's: started over before he uses it
-            if (seat '= "") && $get(^HolidayRush("seats", seat, "dirty")) do ..Queue(seat)
+            if seat = "" set seat = building
+            if seat = "" {
+                // of the seats whose visitor is gone (not seen for more than 10 minutes, or no request with the cookie for
+                // 20 s since he got it), the one seen longest ago
+                for n = 1:1:count {
+                    set seen = $get(^HolidayRush("seats", n, "seen"), 0)
+                    set unused = '$get(^HolidayRush("seats", n, "used")) && (now - $get(^HolidayRush("seats", n, "taken"), 0) > ..#UNUSEDSECONDS)
+                    continue:((now - seen <= (..#IDLEMINUTES * 60)) && 'unused)
+                    if (seat = "") || (seen < $get(^HolidayRush("seats", seat, "seen"), 0)) set seat = n
+                }
+                // its decisions are not the new visitor's: started over before he uses it
+                if (seat '= "") && $get(^HolidayRush("seats", seat, "dirty")) do ..Queue(seat)
+            }
+            if seat '= "" do ..Assign(seat, now, from)
         }
-        if seat '= "" do ..Assign(seat, now)
     }
     lock -^HolidayRush("seats")
     if seat = "" {
@@ -117,15 +134,36 @@ ClassMethod Take() As %DynamicArray
     quit [200, {"mode": "seat", "seat": (+seat), "seats": (count), "state": (..State(seat))}]
 }
 
-/// Gives seat <var>n</var> to the visitor of this request: a new random mark, in his cookie.
-ClassMethod Assign(n As %Integer, now As %Numeric) [ Private ]
+/// Gives seat <var>n</var> to the visitor of this request: a new random mark, in his cookie, and his address <var>from</var>
+/// (From) with the seat; not used until a request comes with the cookie.
+ClassMethod Assign(n As %Integer, now As %Numeric, from As %String) [ Private ]
 {
     set old = $get(^HolidayRush("seats", n, "token"))
     if old '= "" kill ^HolidayRush("seatToken", old)
     set token = $zconvert(##class(%xsd.hexBinary).LogicalToXSD($system.Encryption.GenCryptRand(16)), "L")
     set ^HolidayRush("seatToken", token) = n, ^HolidayRush("seats", n, "token") = token
-    set ^HolidayRush("seats", n, "seen") = now, ^HolidayRush("seats", n, "taken") = now
+    set ^HolidayRush("seats", n, "seen") = now, ^HolidayRush("seats", n, "taken") = now, ^HolidayRush("seats", n, "from") = from
+    kill ^HolidayRush("seats", n, "used")
     do %response.SetCookie(..#COOKIE, token, "", ..CookiePath(), "", 0, 1, "Strict")
+}
+
+/// The address of the visitor of this request as the demo's proxy gives it (the header CF-Connecting-IP), kept as a hash
+/// (SHA-256, 16 hexadecimal digits); "" without the header (a local install, the demo's own watch: no limit).
+ClassMethod From() As %String [ Private ]
+{
+    set ip = %request.GetCgiEnv("HTTP_CF_CONNECTING_IP")
+    quit:(ip = "") ""
+    quit $extract($zconvert(##class(%xsd.hexBinary).LogicalToXSD($system.Encryption.SHAHash(256, ip)), "L"), 1, 16)
+}
+
+/// The seats held now from the address <var>from</var> (From).
+ClassMethod Held(from As %String) As %Integer [ Private ]
+{
+    set k = 0
+    for n = 1:1:..Count() {
+        if ($get(^HolidayRush("seats", n, "token")) '= "") && ($get(^HolidayRush("seats", n, "from")) = from) set k = k + 1
+    }
+    quit k
 }
 
 ClassMethod CookiePath() As %String [ Private ]
@@ -186,13 +224,19 @@ ClassMethod Owns(seat As %Integer, issueUid As %String, Output id As %Integer) A
 }
 
 /// Start over on a seat: a free seat that is ready is the visitor's at once (200, ready) and his seat is started over
-/// behind him; with none, his seat is started over and he waits for it (202, resetting). Needs the resource
-/// HolidayRush_Decide. Returns [HTTP code, answer].
+/// behind him; with none, his seat is started over and he waits for it (202, resetting). A seat without a decision or a
+/// rule of the visitor's own has nothing to start over: he stays on it and it is not queued (200 ready, or 202 while it
+/// is built). Needs the resource HolidayRush_Decide. Returns [HTTP code, answer].
 ClassMethod StartOver(seat As %Integer) As %DynamicArray
 {
     if '$system.Security.Check("HolidayRush_Decide", "USE") quit [403, {"error": "Start over needs the resource HolidayRush_Decide"}]
     lock +^HolidayRush("seats"):5
     if '$test quit [409, {"reason": "busy", "error": "The demo seats are busy, try again"}]
+    if '$get(^HolidayRush("seats", seat, "dirty")) {
+        set state = ..State(seat)
+        lock -^HolidayRush("seats")
+        quit [($select(state = "ready": 200, 1: 202)), {"state": (state), "seat": (+seat)}]
+    }
     set now = ##class(HolidayRush.Morning.Decisions).Now(), next = ""
     if ..State(seat) = "ready" {
         for n = 1:1:..Count() {
@@ -204,7 +248,7 @@ ClassMethod StartOver(seat As %Integer) As %DynamicArray
         set old = $get(^HolidayRush("seats", seat, "token"))
         if old '= "" kill ^HolidayRush("seatToken", old)
         kill ^HolidayRush("seats", seat, "token")
-        do ..Assign(next, now)
+        do ..Assign(next, now, ..From())
     }
     lock -^HolidayRush("seats")
     quit:(next = "") [202, {"state": "resetting"}]
@@ -364,8 +408,9 @@ ClassMethod Status() As %DynamicArray
         if rs.%Next() set issues = +rs.k
         set last = $get(^HolidayRush("seats", n, "last")), seen = $get(^HolidayRush("seats", n, "seen")), action = $get(^HolidayRush("seats", n, "lastAction"))
         set s = {"seat": (n), "state": ($get(^HolidayRush("seats", n, "state"))), "taken": ($get(^HolidayRush("seats", n, "token")) '= ""),
-            "dirty": (+$get(^HolidayRush("seats", n, "dirty"))), "queued": ($data(^HolidayRush("seats", n, "request")) > 0), "openIssues": (issues)}
-        do s.%Set("taken", s.taken, "boolean"), s.%Set("queued", s.queued, "boolean")
+            "used": (+$get(^HolidayRush("seats", n, "used"))), "dirty": (+$get(^HolidayRush("seats", n, "dirty"))),
+            "queued": ($data(^HolidayRush("seats", n, "request")) > 0), "openIssues": (issues)}
+        do s.%Set("taken", s.taken, "boolean"), s.%Set("used", s.used, "boolean"), s.%Set("queued", s.queued, "boolean")
         do s.%Set("seenSecondsAgo", $select(seen = "": "", 1: now - seen), $select(seen = "": "null", 1: "number"))
         do s.%Set("actionSecondsAgo", $select(action = "": "", 1: now - action), $select(action = "": "null", 1: "number"))
         if last '= "" set s.last = {}.%FromJSON(last)
