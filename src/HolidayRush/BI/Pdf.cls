@@ -9,11 +9,13 @@ Class HolidayRush.BI.Pdf
 {
 
 /// PDF of the dashboard <var>name</var> ("Folder/Name" with or without ".dashboard"):
-/// [200, PDF text] or [code, error object] with code 400 (not a dashboard name, or no such dashboard) or 403.
+/// [200, PDF text] or [code, error object] with code 400 (not a dashboard name, or no such dashboard) or 403. On the open
+/// demo (HolidayRush.Api.Rest.Demo) only the dashboards of the folder Holiday Rush: another one is 403.
 ClassMethod Pdf(name As %String) As %DynamicArray
 {
     set fullName = ..DashboardName(name)
     if fullName = "" quit [400, {"reason": "badRequest", "error": "dashboard is the name of an IRIS BI dashboard, Folder/Name, e.g. Holiday Rush/Warehouse"}]
+    if ##class(HolidayRush.Api.Rest).Demo() && ($zconvert($extract(fullName, 1, 13), "L") '= "holiday rush/") quit [403, {"reason": "forbidden", "error": "On the open demo the PDF is for the dashboards of the folder Holiday Rush only"}]
     set doc = ..Read(fullName, .code)
     if code '= 200 quit [(code), (doc)]
     quit [200, (..Render(doc.%ToJSON()))]
