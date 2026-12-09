@@ -1,6 +1,40 @@
 # Sam's Morning
 
-**TL;DR.** On a Monday morning in December, Sam, the CrunchCo warehouse manager, opens one page and sees which suppliers deliver late, which lot of each item to pack next, the damp days ahead and how much stock can no longer ship, all computed by InterSystems Supply Chain Orchestrator (SCO): Business KPIs on SCO cubes, a REST API, a humidity feed in the SCO production and SCO issues. Install with Docker only, no keys or logins: `git clone <this repository> holidayrush && cd holidayrush && ./setup.sh` (about 3 minutes once the SCO image is downloaded). Then open http://localhost:52773/holidayrush/ (no login window) and run `./test.sh`, which recomputes every number from the data files and compares it with the app.
+**TL;DR.** The contest data stops on Friday 11 Dec; Sam's Morning carries it over the weekend to Monday 14 Dec, 07:00: 49 deliveries arrived, 147 store orders came in, 67 shipped. On that Monday Sam gets seven decisions, the biggest first; each has its options with what they close and what they cost, and "Decide" sends his choice through the SCO issue workflow. Late suppliers, expiring stock and damp air are all on the page, and the four contest tasks run in SCO underneath.
+
+**Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Video** (3 min): <video link> · **Three-minute tour**: [below](#three-minute-tour) · **Install**: one command, [below](#install)
+
+## Three-minute tour
+
+1. Open [the demo](https://sams-morning.treadlehq.com/holidayrush/): "Monday 14 Dec, 07:00" and "Since Friday's snapshot: 49 shipments arrived · 147 new store orders · 67 orders shipped". Every number has Friday's next to it.
+2. Open the top decision, "Order Dark Chocolate Santas": why, and three options with their effects.
+3. Press "Decide" on the recommended one: the baskets without a decision fall from 2,784 to 96, and about 5 s later the row reads "Closed in SCO · resolution user sam".
+4. "CrunchCo rules": switch "customer first" to "cheapest" — the recommended option changes.
+5. "Monday sheet (PDF)".
+
+"Start over" (top right) brings the page back to the morning. On the open demo each visitor gets a seat of his own: what he decides there nobody else sees, and he never lands in another visitor's morning (one address holds up to 4 seats, and a seat whose visitor keeps no cookie goes to the next one after 20 s). There the Monday sheet prints Sam's own page, the morning before any decision, and IRIS BI is not open, so the page shows no link to it. The same five steps in a browser without a window: `node tests/judge_path.js` (needs Node and Playwright; prints one `ok` or `FAIL` line per check and the time of each step). Against the online demo the script takes one seat, the page's own, and frees nothing: the second visitor and the check with every seat taken run only on a local address, or with `SEATS_CHECK=1`.
+
+## Bonus Table
+
+| Bonus Title | Proof | Added |
+| --- | --- | --- |
+| Build Your Own Dataset | Monday 14 Dec, the data the app loads by default (`dataset-monday/`): the contest snapshot carried over the weekend by `tools/weekend_replay.py`, five rules and no random draws; arrived deliveries become stock lots, new store orders come in, orders due ship. See [The data](#the-data-monday-14-dec-after-the-contest-snapshot); check: `./test.sh test_weekend_replay.py` | + |
+| Business Intelligence Visualization | | |
+| Embedded Python | `src/HolidayRush/Morning/UsableStock.cls`, `Count` (`[ Language = python ]`): the usable stock count by date over the SCO tables, with each supplier's delay computed from its delivered shipments against the committed date; the three tiers of Sam's first screen and the effects of the options come from it. Check: `./test.sh test_morning_numbers.py` | + |
+| Docker Container Usage | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh`, see [Install](#install) | + |
+| IPM Package Deployment | `module.xml`: the package `sams-morning` installs the app into a running SCO with one line; every phase ends with `SUCCESS` and `zpm "list"` shows `sams-morning 1.0.0`, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco) | + |
+| Online Demo | https://sams-morning.treadlehq.com/holidayrush/ (no login; each visitor decides on a seat of his own) | |
+| Implement an InterSystems Community Idea | [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282): any IRIS BI dashboard as a PDF in one call; Sam, who may only view dashboards, gets his Monday sheet, the numbers of his first screen, on paper. See [PDF of any IRIS BI dashboard](#pdf-of-any-iris-bi-dashboard); check: `./test.sh test_task4_dashboard_pdf.py` | + |
+| Find a Bug in Supply Chain Orchestrator | [#17](https://github.com/intersystems-community/sco-bug-reports/issues/17): the Data API returns a Date attribute of a custom object as an internal day number in its list and search; [#19](https://github.com/intersystems-community/sco-bug-reports/issues/19): two KPI issue steps for the same KPI at the same time close its valid open issues as no longer valid | + |
+| Complete the Survey | | |
+
+## Three things to check
+
+- **It is Monday.** Five rules with no random draws carry the contest snapshot of Friday 11 Dec over the weekend ([The data](#the-data-monday-14-dec-after-the-contest-snapshot)); a second run gives the same files byte for byte. `./test.sh test_weekend_replay.py` recomputes every rule from the snapshot with separate code and checks that the replay makes nothing up.
+- **A decision has a price.** The options of each decision, each with its effect, are in the analysis of its SCO issue; the CrunchCo rule, "customer first" or "cheapest", changes the recommended option. `./test.sh test_morning_decisions.py` recomputes the effect of every option from the CSV files and the recommended option under both rules.
+- **SCO carries it out.** "Decide" sends Sam's choice through the SCO issue workflow; SCO closes the issue with Sam as its resolution user, and "Issue in SCO" in the opened row shows SCO's own answer: closed, resolution user sam, the options of its analysis. In a browser without a window: `node tests/judge_path.js`.
+
+The page follows the same chain as the SCO Workbench lesson, data → business logic → identify the risk → take action, and adds to it the choice between options and what each choice leads to.
 
 ## Install
 
@@ -52,18 +86,6 @@ From the IPM registry, once the package is published there, the same line ends w
 ```
 s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c") zpm "enable -community" zn "SC" zpm "install sams-morning"
 ```
-
-## Five steps on Sam's page
-
-1. Open http://localhost:52773/holidayrush/ — three tiers: this week's store orders (all 205 ship from the shelf), the plan to 31 Jan (2,688 of 8,720 plan baskets cannot be built, Dark Chocolate Santas run out on Wed 23 Dec) and stock that will not ship; each number has Friday's value next to it.
-2. Open the top decision — Order Dark Chocolate Santas: why (the KPI and the chain plan → item → supplier with its cautious delay), three options with their effects (closes 277 of the baskets of 21–27 Dec for $3,328.00; up to the upper threshold; wait, free until Wed 16 Dec) and the baskets lost by the day of the order.
-3. Decide on the recommended option: at once the row reads "Decided: … waiting for the order to arrive Mon 21 Dec" and the baskets without a decision fall from 2,784 to 96. A decision moves its baskets from "without a decision" to "decided, waiting": they are planned for, not yet built. About 5 s later SCO has closed the issue: "Closed in SCO · resolution user sam". "Issue in SCO" shows SCO's own answer for the issue: closed, resolution user sam, the three options of its analysis.
-4. CrunchCo rules: switch "customer first" to "cheapest" — the recommended option changes at once (the order up to the upper threshold, 950 units), from the SCO issue analysis; the line under the switch changes at once.
-5. Monday sheet (PDF): the IRIS BI dashboard "Holiday Rush / Monday sheet" as a PDF.
-
-"Start over" (top right) brings the page back to the morning. On the open demo each visitor gets a seat of his own: what he decides there nobody else sees, and he never lands in another visitor's morning (one address holds up to 4 seats, and a seat whose visitor keeps no cookie goes to the next one after 20 s). There the Monday sheet prints Sam's own page, the morning before any decision, and IRIS BI is not open, so the page shows no link to it. The same five steps in a browser without a window: `node tests/judge_path.js` (needs Node and Playwright; prints one `ok` or `FAIL` line per check and the time of each step). Against the online demo the script takes one seat, the page's own, and frees nothing: the second visitor and the check with every seat taken run only on a local address, or with `SEATS_CHECK=1`.
-
-The page follows the same chain as the SCO Workbench lesson, data → business logic → identify the risk → take action, and adds to it the choice between options and what each choice leads to.
 
 ## The four tasks
 
@@ -134,15 +156,6 @@ curl -s -u sam:holidayrush -o monday-sheet.pdf "http://localhost:52773/api/holid
 - **After a decision.** SCO keeps its own `IssueCube` current once a minute (its master task). The two cubes of the sheet are kept in step by `HolidayRush.BI.SheetSync`, a service of the SCO production that looks every 2 seconds: after "Decide" the sheet shows the decision decided by `sam` and the strip of the page within seconds (6–8 s measured, about 5 s of it SCO closing the issue).
 - **In IRIS BI:** http://localhost:52773/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Monday%20sheet.dashboard (`sam` / `holidayrush`).
 - **Check.** `./test.sh test_monday_sheet.py` reads the PDF, checks every table against IRIS BI and every number against `/api/holidayrush/morning/numbers` and the strip of `/api/holidayrush/morning/decisions`, then makes one decision as Sam, checks that the sheet follows, and starts over.
-
-## Bonus table
-
-| Bonus | Points | Where to see it |
-|---|---|---|
-| Docker Container Usage | 2 | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh` |
-| InterSystems Package Manager (IPM) | 2 | `module.xml`: the package `sams-morning` installs the app into a running SCO with one line, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco) |
-| Business Intelligence Visualization | 3 | IRIS BI dashboards "Holiday Rush / Warehouse" (task 4) and "Holiday Rush / Monday sheet" on the cube of the baskets at risk and the SCO `IssueCube`, see [Monday sheet](#monday-sheet-sams-first-screen-in-iris-bi-and-on-paper) |
-| Implementation of a Community Opportunity idea | 4 | [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282): any IRIS BI dashboard as a PDF in one call, see [PDF of any IRIS BI dashboard](#pdf-of-any-iris-bi-dashboard) |
 
 ## Code
 
