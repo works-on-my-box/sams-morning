@@ -296,7 +296,8 @@ ClassMethod Tick()
 /// analysis failed or has not reached workflow in 60 s is closed and deleted; an issue waiting for the visitor stays, one
 /// without an analysis gets one.
 /// Each decision of the page without an issue on the seat gets a copy of Sam's issue and its analysis; the rule goes back
-/// to its default; the seat is ready when every analysis waits for the visitor (else it is queued again).
+/// to its default; the seat is ready when every analysis waits for the visitor and no closed issue or Decide waiting for
+/// SCO is left on it (else it is queued again).
 ClassMethod Rebuild(n As %Integer)
 {
     set start = $zh, tag = ..TriggerObject(n), out = {"seat": (+n), "deleted": 0, "closed": 0, "kept": 0, "opened": 0}
@@ -340,9 +341,13 @@ ClassMethod Rebuild(n As %Integer)
         set out.opened = out.opened + 1
     }
     set out.waited = ..WaitForAnalyses(tag, 30)
+    // ready only with nothing of the visitor before left: no closed issue on the seat and no Decide that waits for SCO
+    // (one that came while the seat was built is queued again)
+    set rs = ##class(%SQL.Statement).%ExecDirect(, "SELECT COUNT(*) AS k FROM SC_Data.Issue WHERE triggerType = 'BPL' AND triggerObjectId = ? AND status = 'closed'", tag)
+    set out.left = $select(rs.%Next(): +rs.k, 1: 0) + ..Deciding(tag)
     lock +^HolidayRush("seats"):5
     kill ^HolidayRush("seats", n, "priority"), ^HolidayRush("seats", n, "request")
-    if out.waited < 0 {
+    if (out.waited < 0) || out.left {
         set ^HolidayRush("seats", n, "request") = ##class(HolidayRush.Morning.Decisions).Now()
     } else {
         set ^HolidayRush("seats", n, "state") = "ready", ^HolidayRush("seats", n, "dirty") = 0
