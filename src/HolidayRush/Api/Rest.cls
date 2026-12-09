@@ -386,10 +386,22 @@ ClassMethod PctList(values As %DynamicArray) As %DynamicArray [ Private ]
 }
 
 /// True on the open demo: the flag ^HolidayRush("demo") in SC, which the demo's hardening step sets after ./test.sh (the
-/// app and its install never set it). Then GET /dashboard gives no IRIS BI link.
+/// app and its install never set it). Then the API answers Sam only (OnPreDispatch) and GET /dashboard gives no IRIS BI
+/// link.
 ClassMethod Demo() As %Boolean
 {
     quit ''$get(^HolidayRush("demo"))
+}
+
+/// On the open demo (Demo) the API answers one user, Sam: any other login gets 403 before the route runs, so a built-in
+/// password that is guessed or left as it was gives nothing through the demo's only way in.
+ClassMethod OnPreDispatch(pUrl As %String, pMethod As %String, ByRef pContinue As %Boolean) As %Status
+{
+    if ..Demo() && ($zconvert($username, "L") '= "sam") {
+        set pContinue = 0
+        do ..Reply(403, {"error": "On the open demo the API answers Sam only"})
+    }
+    quit $$$OK
 }
 
 ClassMethod Reply(code As %Integer, body As %DynamicObject) As %Status
