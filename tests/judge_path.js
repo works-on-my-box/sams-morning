@@ -76,11 +76,20 @@ function timing(name, seconds, budget) {
   check("1. Friday's value next to the numbers of each tier" + (monday ? "" : " (the snapshot: none, its numbers are Friday's)"),
     true, tiers.every(t => monday ? t.friday > 0 : t.friday === 0));
   check("1. the top decision: Order Dark Chocolate Santas", true, /^Order Dark Chocolate Santas \(PART008\)/.test(await top().locator(".title").textContent()));
+  check("1. where Monday comes from, under the day" + (monday ? "" : " (the snapshot: no line)"),
+    monday ? "This Monday is built from the contest snapshot of Friday 11 Dec by five rules, with no random draws." : "",
+    await page.evaluate(() => document.getElementById("basis").hidden ? "" : document.getElementById("basis").textContent));
+  // the first screen, before any click or scroll: the top decision open, "SCO" and its recommended Decide in view
+  const firstScreen = await top().evaluate(r => {
+    const inView = e => { const b = e && e.getBoundingClientRect(); return !!b && b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight; };
+    return [r.open, inView(r.querySelector(".rec")) && /SCO/.test(r.querySelector(".rec").textContent), inView(r.querySelector(".opt.recommended .decide"))];
+  });
+  check("1. the first screen: the top decision open, \"SCO\" and its recommended Decide in view", [true, true, true], firstScreen);
   await shot("step-1-open");
 
-  // 2. Open the top decision: why, the chain order - item - supplier - delay, the options with their effects
+  // 2. The top decision, open from the start: why, the chain order - item - supplier - delay, the options with their effects
   t0 = Date.now();
-  await top().locator("summary").click();
+  if (!(await top().evaluate(r => r.open))) await top().locator("summary").click();
   times.openTop = (Date.now() - t0) / 1000;
   const body = await top().evaluate(r => ({ why: r.querySelector(".why").textContent, options: [...r.querySelectorAll(".opt")].map(o => ({
     name: o.querySelector("b").textContent, facts: o.querySelector(".facts").textContent, recommended: o.classList.contains("recommended") })),

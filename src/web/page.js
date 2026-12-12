@@ -130,7 +130,14 @@
 
   function load() {
     Promise.all([get("/dashboard"), get("/morning/numbers"), takeSeat().then(() => get("/morning/decisions"))])
-      .then(([dash, count, dec]) => { S.dash = dash; S.count = count; S.dec = dec; render(); })
+      .then(([dash, count, dec]) => {
+        // the first load: the top decision is open, its options and Decide on the first screen
+        if (!S.dec) {
+          const first = (dec.decisions || []).find(x => x.group === "top") || (dec.decisions || [])[0];
+          if (first) S.open.add(first.decision);
+        }
+        S.dash = dash; S.count = count; S.dec = dec; render();
+      })
       .catch(e => {
         if (e.login) {
           try { sessionStorage.removeItem("holidayrush.auth"); } catch (err) { /* no storage */ }
@@ -164,6 +171,7 @@
   function tab(which) {
     $("today").hidden = which !== "today";
     $("rules").hidden = which !== "rules";
+    $("basis").hidden = which !== "today" || !$("basis").textContent;
     $("since").hidden = which !== "today" || !$("since").textContent;
     $("tabToday").classList.toggle("on", which === "today");
     $("tabRules").classList.toggle("on", which === "rules");
@@ -185,6 +193,9 @@
     const day = $("day");
     day.textContent = longDay(count.asOf) + ", " + SCREEN_HOUR;
     if (dash.dataset === "snapshot") day.append(el("span", "tag", "the contest snapshot"));
+    // where Monday comes from: the contest snapshot carried over the weekend by the five rules of tools/weekend_replay.py
+    $("basis").textContent = dash.weekend && S.fri ? "This Monday is built from the contest snapshot of " + longDay(S.fri.asOf)
+      + " by five rules, with no random draws." : "";
     const since = $("since");
     since.textContent = "";
     if (dash.weekend) {
