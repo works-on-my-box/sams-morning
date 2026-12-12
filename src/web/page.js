@@ -173,6 +173,7 @@
     $("rules").hidden = which !== "rules";
     $("basis").hidden = which !== "today" || !$("basis").textContent;
     $("since").hidden = which !== "today" || !$("since").textContent;
+    $("damp").hidden = which !== "today" || !$("damp").textContent;
     $("tabToday").classList.toggle("on", which === "today");
     $("tabRules").classList.toggle("on", which === "rules");
   }
@@ -216,6 +217,10 @@
     for (const d of S.dec.decisions || []) {
       if (S.pending[d.decision] && d.state === "decided") delete S.pending[d.decision];
     }
+    // damp air under the day, on the first screen: the same line as the title of its row below
+    const damp = (S.dec.decisions || []).find(x => x.type === 5);
+    $("damp").textContent = damp ? title(damp) : "";
+    $("damp").hidden = $("today").hidden || !damp;
     $("strip").replaceChildren(...strip());
     $("list").replaceChildren(...list());
     $("rules").replaceChildren(...rules());
@@ -545,6 +550,8 @@
     const li = el("li", "opt" + (o.recommended ? " recommended" : "") + (st.option === o.option && st.state !== "open" ? " chosen" : ""));
     const head = el("div", "oname", el("b", null, o.name), o.recommended ? el("span", "badge", "recommended") : null);
     if (st.state === "open") {
+      // the recommended option of an order that orders units: its Decide places the purchase order in SCO
+      if (x.type === 1 && o.recommended && o.effect && o.effect.units > 0) head.append(el("span", "decideNote", "Decide: SCO creates this purchase order"));
       const btn = button("Decide", "decide", () => decide(x, o));
       btn.disabled = !can;
       head.append(btn);

@@ -85,6 +85,22 @@ function timing(name, seconds, budget) {
     return [r.open, inView(r.querySelector(".rec")) && /SCO/.test(r.querySelector(".rec").textContent), inView(r.querySelector(".opt.recommended .decide"))];
   });
   check("1. the first screen: the top decision open, \"SCO\" and its recommended Decide in view", [true, true, true], firstScreen);
+  // Sam's three problems on the first screen: damp air too, in a line under the day, the same text as its row below
+  const damp = await page.evaluate(() => {
+    const e = document.getElementById("damp"), b = e.getBoundingClientRect();
+    const row = [...document.querySelectorAll("#list .row")].find(r => (r.querySelector(".kind") || {}).textContent === "Damp air");
+    return [!e.hidden && /^Damp air on \w{3} \d{1,2} \w{3}: \d+ h at \d+%\+/.test(e.textContent), !!row && row.querySelector(".title").textContent === e.textContent,
+      b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight];
+  });
+  check("1. the first screen: \"Damp air\" under the day, the text of its row, in view", [true, true, true], damp);
+  // the recommended option of the order says what its Decide does; no other decision has the line
+  const decideNote = await page.evaluate(() => {
+    const notes = [...document.querySelectorAll("#list .decideNote")], n = notes[0], b = n && n.getBoundingClientRect();
+    return [notes.length, n ? n.textContent : null, !!n && !!n.closest(".row.biggest .opt.recommended"),
+      !!b && b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight];
+  });
+  check("1. the first screen: \"Decide: SCO creates this purchase order\" at the order's recommended option only, in view",
+    [1, "Decide: SCO creates this purchase order", true, true], decideNote);
   await shot("step-1-open");
 
   // 2. The top decision, open from the start: why, the chain order - item - supplier - delay, the options with their effects
