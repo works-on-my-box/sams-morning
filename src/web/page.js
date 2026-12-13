@@ -61,7 +61,7 @@
   const lotsLine = g => g ? num(g.lots) + " lots \u00b7 " + num(g.units) + " units \u00b7 " + usd(g.usd) : "-";
   const days = d => num(d) + (d === 1 ? " day" : " days");
   const weatherSource = (s, asOf) => s === "saved" ? "forecast saved " + wdm(asOf) + " " + SCREEN_HOUR + ", Open-Meteo"
-    : s === "open-meteo" ? "live forecast" : "sample forecast";
+    : s === "open-meteo" ? "live forecast" : "sample weather data";
 
   // ---- the state of the page
   const S = {

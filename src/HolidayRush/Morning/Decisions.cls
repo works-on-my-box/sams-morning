@@ -1115,7 +1115,7 @@ by = {"customer first": min(options, key=lambda o: (-o["effect"]["covered"]["usd
 for o in options:
     o["recommended"] = 1 if o["number"] == by["customer first"] else 0
 recommendation = "Customer first: option {}. Cheapest: option {}.".format(by["customer first"], by["cheapest"])
-src = {"sample": "sample forecast", "saved": "saved forecast, Open-Meteo", "open-meteo": "live forecast, Open-Meteo"}.get(d["weatherSource"], d["weatherSource"])
+src = {"sample": "sample weather data", "saved": "saved forecast, Open-Meteo", "open-meteo": "live forecast, Open-Meteo"}.get(d["weatherSource"], d["weatherSource"])
 why = ("KPI MorningDecisions: very damp air ({}%+ humidity) on {}: {} h from {}, peak {}% ({}){}. Goods sensitive to damp air (CrunchCo rule: "
        "category Cookies and Candy Canes) on the shelf: {}. The number is what lies on the shelf, not a loss: the data has no measure of "
        "spoilage by damp air. Shipping them first is no option: stock already ships by expiration date, the earliest lots first.").format(
