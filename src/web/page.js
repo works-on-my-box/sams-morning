@@ -60,7 +60,7 @@
     ? asDate(a).getUTCDate() + "\u2013" + dm(b) : dm(a) + " \u2013 " + dm(b);
   const lotsLine = g => g ? num(g.lots) + " lots \u00b7 " + num(g.units) + " units \u00b7 " + usd(g.usd) : "-";
   const days = d => num(d) + (d === 1 ? " day" : " days");
-  const weatherSource = (s, asOf) => s === "saved" ? "forecast saved " + wdm(asOf) + " " + SCREEN_HOUR + ", Open-Meteo"
+  const weatherSource = (s, asOf) => s === "saved" ? "Open-Meteo forecast for the warehouse, saved " + wdm(asOf) + " " + String(asOf).slice(0, 4)
     : s === "open-meteo" ? "live forecast" : "sample weather data";
 
   // ---- the state of the page

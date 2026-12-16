@@ -25,6 +25,10 @@ ARG DATASET=monday
 # the weather source of the humidity service, an Open-Meteo forecast address (docker-compose.yml: the service weather);
 # empty: the saved Open-Meteo answer of data/weather/
 ARG WEATHER_URL=
+# the forecast of the humidity feed: sample (the sample storm) or saved (the Open-Meteo forecast saved for the warehouse
+# on Monday 14 Dec, data/weather/open-meteo-2026-12-14.json); kept in the image, ./test.sh reads it there
+ARG FORECAST=sample
+ENV FORECAST=$FORECAST
 
 # compile the app into the SC namespace, load the data, build the cubes, deploy KPIs, Sam's user, the web apps and the humidity feed
 RUN iris start IRIS \

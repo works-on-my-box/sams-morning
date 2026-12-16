@@ -49,7 +49,7 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
     do ..CreateScoCaller()
-    do ..Weather(root_"/data/weather/open-meteo-sample.json")
+    do ..Weather(..ForecastFile(root))
     do ..AddHumidityService()
     do ..AddDecisionProcess()
     do ..WarmUp()
@@ -297,6 +297,17 @@ ClassMethod CreateModel(dir As %String)
         set result = ##class(SC.Core.API.Data.CustomObjectApiImpl).CreateCustomDataObject(body)
         write "Data model object ", body.objectName, ": ", $select(##class(%Dictionary.CompiledClass).%ExistsId("SC.Data."_body.objectName): "created", 1: "NOT created "_result.%ToJSON()), !
     }
+}
+
+/// The saved Open-Meteo answer of the dataset in <var>root</var>: the sample storm, or with the environment variable
+/// FORECAST=saved the forecast saved for the warehouse on asOf (data/weather/open-meteo-2026-12-14.json on Monday 14 Dec)
+/// when there is one; the service weather of docker-compose.yml answers the same (tools/weather_server.py).
+ClassMethod ForecastFile(root As %String) As %String
+{
+    set forecast = $system.Util.GetEnviron("FORECAST")
+    if '$listfind($lb("", "sample", "saved"), forecast) write "FORECAST must be sample or saved, not ", forecast, ! do $system.Process.Terminate(, 1)
+    set file = root_"/data/weather/open-meteo-"_^HolidayRush("asOf")_".json"
+    quit $select((forecast = "saved") && ##class(%File).Exists(file): file, 1: root_"/data/weather/open-meteo-sample.json")
 }
 
 /// The forecast of the dataset: the saved Open-Meteo answer <var>file</var>, loaded once before the decisions open,

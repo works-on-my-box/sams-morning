@@ -33,7 +33,7 @@ from datetime import date, datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_morning_numbers import compute, page_login, sam_login  # noqa: E402
-from test_task3_humidity import kpi_step_faults, second_of_minute  # noqa: E402
+from test_task3_humidity import dataset_source, kpi_step_faults, second_of_minute  # noqa: E402
 
 KPI = "MorningDecisions"
 PROCESS = "HolidayRush.Morning.DecisionAnalysis"
@@ -203,14 +203,15 @@ def damp_row(rows, as_of):
     """The damp-air row (type 5): the first very damp day of the forecast of the dataset replayed on asOf, from asOf to
     asOf + 7, and the goods sensitive to damp air on the shelf (tests/monday_numbers.py, damp_goods). The deadline: the
     day of the first damp hour, the day before when it is before 07:00, not before asOf."""
-    from test_task3_humidity import damp_days, REPLAY_HOUR
+    from test_task3_humidity import damp_days, dataset_forecast, REPLAY_HOUR
     import monday_numbers
     a0 = date.fromisoformat(as_of)
-    days = sorted(d for d in damp_days(as_of) if a0 <= date.fromisoformat(d) <= a0 + timedelta(days=7))
+    forecast = damp_days(as_of, dataset_forecast(as_of))
+    days = sorted(d for d in forecast if a0 <= date.fromisoformat(d) <= a0 + timedelta(days=7))
     goods = monday_numbers.damp_goods(rows, as_of)
     if not days or not goods["exposed"]["lots"]:
         return {}
-    first = damp_days(as_of)[days[0]]
+    first = forecast[days[0]]
     hour = datetime.fromisoformat(first["first"])
     deadline = max(a0, hour.date() - timedelta(days=1) if hour.hour < REPLAY_HOUR else hour.date())
     return {"5-" + days[0]: dict(goods, type=5, baskets=0, usd=goods["exposed"]["usd"], deadline=deadline.isoformat(), day=days[0],
@@ -402,10 +403,10 @@ def run(t):
              "Sorted: the biggest decision due by {} {} {} first (baskets, then dollars), then the rest by last day".format(
                  sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
             ([r.get("decision") for r in listed["decisions"]], [r.get("group") for r in listed["decisions"]], listed.get("sortRule")))
-    # the order of the decision s210b, on both datasets
+    # the order of the decision s210b, on both datasets with the sample storm (FORECAST=saved moves the damp-air row)
     expected_order = {"2026-12-14": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-expired", "3-boundaryThisWeek", "5-2026-12-17", "3-boundaryLater"],
              "2026-12-11": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-boundaryThisWeek", "3-expired", "5-2026-12-14", "3-boundaryLater"]}
-    if as_of in expected_order:
+    if as_of in expected_order and dataset_source(as_of) == "sample":
         t.check(NAME + "the list: the order expected for " + as_of, expected_order[as_of], [r.get("decision") for r in listed["decisions"]])
     # type 2, shipments that hold orders, only with a stake (rule P3): the stake of each supplier's cautious delay and of
     # its shipments later than any delivery of the data, against the count of tests/monday_numbers.py
@@ -459,14 +460,15 @@ def run(t):
             day_issue = [x.get("uid") for x in (damp_issues if isinstance(damp_issues, list) else []) if x.get("status") != "closed"
                          and x.get("impactedObjectId") == "HUMIDITY-LOC-WARE-001-" + f["day"]]
             t.check(NAME + key + ": damp air: the day, its hours, the other damp days, the source, the open issue of task 3 for the day, can ship",
-                    (f["hours"], f["firstDampHour"], f["peak"], f["otherDampDays"], "sample", day_issue, f["canShip"]),
+                    (f["hours"], f["firstDampHour"], f["peak"], f["otherDampDays"], dataset_source(as_of), day_issue, f["canShip"]),
                     (d.get("veryDampHours"), d.get("firstDampHour"), d.get("peakHumidity"), d.get("otherDampDays"), d.get("weatherSource"),
                      [d.get("humidityIssue")], d.get("canShip")))
             t.check_map(NAME + key + ": covered + left open = the goods sensitive to damp air on the shelf, to the unit and the cent",
                         {n: (f["exposed"]["lots"], f["exposed"]["units"], f["exposed"]["usd"]) for n in want},
                         {n: tuple(round(e["covered"][k] + e["leftOpen"][k], 2) for k in ("lots", "units", "usd")) if isinstance(e, dict) and "covered" in e else None
                          for n, e in got.items()})
-            numbers = DAMP_NUMBERS.get(as_of)
+            # with the sample storm (the day and the deadline are its own)
+            numbers = DAMP_NUMBERS.get(as_of) if dataset_source(as_of) == "sample" else None
             if numbers:
                 t.check(NAME + key + ": numbers of decision s209d on this data set (on the shelf; can ship; the day; the deadline)",
                         numbers, (tuple(d.get("exposed", {}).get(k) for k in ("lots", "units", "usd")), tuple(d.get("canShip", {}).get(k) for k in ("lots", "units", "usd")),
@@ -720,7 +722,8 @@ def run(t):
              None if None in after_one or not after_one else max(after_one), READY_S)
 
     # the damp-air row comes and goes with the forecast: dry - no row, SCO closes its issue as no longer valid, no open
-    # issue of task 3; the sample again - the row is back with one open issue; a live run - the list does not change
+    # issue of task 3; the forecast of the dataset again - the row is back with one open issue; a live run - the list does
+    # not change
     damp = [k for k in wanted if k.startswith("5-")]
     if damp:
         uid5 = {r["decision"]: r.get("issue") for r in decisions(t, sam)["decisions"]}.get(damp[0])
@@ -732,12 +735,12 @@ def run(t):
                 (200, False, [("closed", "noLongerValid")], []),
                 (status, damp[0] in rows_now, closed, [x.get("uid") for x in (damp_issues if isinstance(damp_issues, list) else []) if x.get("status") != "closed"]))
         asked = time.time()
-        status, _ = kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=sample")
+        status, _ = kpi_call(t, steps, "/api/holidayrush/humidity/run?replay=dataset")
         took, d = wait_ready(t, sam, asked, len(wanted))
         open5 = [x.get("uid") for x in kpi_issues(t) if x.get("impactedObjectId") == damp[0] and x.get("status") != "closed"]
-        t.check(NAME + damp[0] + ": the sample again: the row is back, one open issue for it, its analysis waits for Sam",
+        t.check(NAME + damp[0] + ": the forecast of the dataset again: the row is back, one open issue for it, its analysis waits for Sam",
                 (200, True, 1, True), (status, damp[0] in [r["decision"] for r in d["decisions"]], len(open5), took is not None))
-        t.timing(NAME + damp[0] + ": the sample again: its analysis waits for Sam", took, 10 + FEED_WAIT_S)
+        t.timing(NAME + damp[0] + ": the forecast of the dataset again: its analysis waits for Sam", took, 10 + FEED_WAIT_S)
         before = sorted((r["decision"], r.get("issue"), r.get("state")) for r in d["decisions"])
         kpi_call(t, steps, "/api/holidayrush/humidity/run")
         after = sorted((r["decision"], r.get("issue"), r.get("state")) for r in decisions(t, sam)["decisions"])

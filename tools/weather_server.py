@@ -3,10 +3,12 @@
 with a saved Open-Meteo answer of data/weather/, moved so that its first day is start_date (without start_date: the
 day before today). The humidity feed of the app asks it every hour (the setting WeatherUrl of the production service
 HolidayRush.Humidity.Service). Paths: /v1/forecast and /sample/v1/forecast, the sample storm
-(open-meteo-sample.json); /dry/v1/forecast, the same days dry (open-meteo-dry.json). The answer says what it is in
-the field "saved": the file, the day it was fetched and the days it was moved, so the feed marks its readings as
-saved, not live. Only these files are served, nothing is written. Usage: python3 tools/weather_server.py [PORT]
-(default 8080).
+(open-meteo-sample.json); /dry/v1/forecast, the same days dry (open-meteo-dry.json). With the environment variable
+FORECAST=saved, /v1/forecast answers with the Open-Meteo forecast saved for the warehouse on the day after start_date
+(open-meteo-YYYY-MM-DD.json: open-meteo-2026-12-14.json, saved on Monday 14 Dec) when there is one, not moved; for
+other days, the sample storm. The answer says what it is in the field "saved": the file, the day it was fetched and the
+days it was moved, so the feed marks its readings as saved, not live. Only these files are served, nothing is written.
+Usage: python3 tools/weather_server.py [PORT] (default 8080).
 """
 import datetime
 import json
@@ -18,6 +20,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "weather")
 FILES = {"/v1/forecast": "open-meteo-sample.json", "/sample/v1/forecast": "open-meteo-sample.json",
          "/dry/v1/forecast": "open-meteo-dry.json"}
+# FORECAST=saved: /v1/forecast is the forecast saved on the day asked for, where there is one (docker-compose.yml)
+SAVED = os.environ.get("FORECAST") == "saved"
+
+
+def saved_file(start_date):
+    """The forecast saved on the day after start_date (a saved answer starts one day before the day it was fetched)."""
+    name = "open-meteo-{}.json".format(start_date + datetime.timedelta(days=1))
+    return name if os.path.isfile(os.path.join(FOLDER, name)) else None
 
 
 def answer(name, start_date=None):
@@ -42,7 +52,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, {"error": True, "reason": "Not found: " + url.path})
         try:
             start = urllib.parse.parse_qs(url.query).get("start_date", [None])[0]
-            body = answer(name, datetime.date.fromisoformat(start) if start else None)
+            start = datetime.date.fromisoformat(start) if start else None
+            if SAVED and url.path == "/v1/forecast" and start:
+                name = saved_file(start) or name
+            body = answer(name, start)
         except ValueError as e:
             return self.reply(400, {"error": True, "reason": str(e)})
         self.reply(200, body)

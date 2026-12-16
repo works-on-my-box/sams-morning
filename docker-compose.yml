@@ -10,6 +10,9 @@ services:
         # the weather source the humidity service asks every hour (default: the service weather below; live Open-Meteo:
         # WEATHER_URL=https://api.open-meteo.com/v1/forecast)
         WEATHER_URL: ${WEATHER_URL:-http://weather:8080/v1/forecast}
+        # the forecast of the humidity feed: sample (the sample storm) or saved (the Open-Meteo forecast saved for the
+        # warehouse on Monday 14 Dec, data/weather/open-meteo-2026-12-14.json)
+        FORECAST: ${FORECAST:-sample}
     hostname: sco
     depends_on:
       - weather
@@ -29,6 +32,8 @@ services:
     init: true
     hostname: weather
     entrypoint: ["python3", "-B", "/weather/tools/weather_server.py"]
+    environment:
+      - FORECAST=${FORECAST:-sample}
     healthcheck:
       disable: true
     volumes:

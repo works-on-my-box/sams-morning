@@ -92,6 +92,18 @@ def damp_days(as_of, path=SAMPLE):
     return {d: v for d, v in days.items() if v["hours"]}
 
 
+def dataset_forecast(as_of):
+    """The forecast of the dataset the app was built with (FORECAST of the image, HolidayRush.Setup ForecastFile): with
+    FORECAST=saved the Open-Meteo forecast saved on asOf when there is one, else the sample storm."""
+    saved = os.path.join(ROOT, "data", "weather", "open-meteo-{}.json".format(as_of))
+    return saved if os.environ.get("FORECAST") == "saved" and os.path.isfile(saved) else SAMPLE
+
+
+def dataset_source(as_of):
+    """How the feed marks the readings of the forecast of the dataset: saved (of that day) or sample (moved to it)."""
+    return "sample" if dataset_forecast(as_of) == SAMPLE else "saved"
+
+
 def damp_hours_by_day(as_of):
     return {d: v["hours"] for d, v in damp_days(as_of).items()}
 
@@ -185,7 +197,7 @@ def run(t):
     # back to the forecast of the dataset
     status, body = feed(t, runs, "?replay=dataset")
     t.check("task 3: the forecast of the dataset is the source again", (200, True),
-            (status, (body.get("source") == url if url else str(body.get("source", "")).endswith("open-meteo-sample.json"))
+            (status, (body.get("source") == url if url else str(body.get("source", "")).endswith(os.path.basename(dataset_forecast(t.as_of))))
              if isinstance(body, dict) else None))
 
     # SCO's own task runs the KPI issue step every minute at second 0: each run of the feed above began its cube builds
