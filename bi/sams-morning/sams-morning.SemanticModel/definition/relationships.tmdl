@@ -1,0 +1,7 @@
+relationship 85e93c76-d049-5e3e-8245-691108a4cec5
+	fromColumn: 'Late shipments'.SupplierId
+	toColumn: 'Who to call first'.SupplierId
+
+relationship 95a50404-5e99-50c9-a798-20337a771fb3
+	fromColumn: Decisions.SupplierId
+	toColumn: 'Who to call first'.SupplierId

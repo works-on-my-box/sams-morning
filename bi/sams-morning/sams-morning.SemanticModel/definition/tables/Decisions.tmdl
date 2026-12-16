@@ -1,0 +1,68 @@
+table Decisions
+
+	column SupplierId
+		dataType: string
+		isHidden
+		summarizeBy: none
+		sourceColumn: SupplierId
+
+		annotation SummarizationSetBy = User
+
+	column Supplier
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Supplier
+
+		annotation SummarizationSetBy = User
+
+	column Decision
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Decision
+
+		annotation SummarizationSetBy = User
+
+	column Description
+		dataType: string
+		summarizeBy: none
+		sourceColumn: Description
+
+		annotation SummarizationSetBy = User
+
+	column 'Decide by'
+		dataType: dateTime
+		formatString: ddd d mmm yyyy
+		summarizeBy: none
+		sourceColumn: DecideBy
+
+		annotation SummarizationSetBy = User
+
+	column Baskets
+		dataType: int64
+		formatString: #,0
+		summarizeBy: none
+		sourceColumn: Baskets
+
+		annotation SummarizationSetBy = User
+
+	column State
+		dataType: string
+		summarizeBy: none
+		sourceColumn: State
+
+		annotation SummarizationSetBy = User
+
+	partition Decisions = m
+		mode: import
+		source =
+				let
+				    // InterSystems IRIS ODBC driver, no DSN: host, superserver port and namespace are the parameters Host, Port, Namespace
+				    Source = Odbc.DataSource("driver={InterSystems IRIS ODBC35};server=" & Host & ";port=" & Port & ";database=" & Namespace, [HierarchicalNavigation = true]),
+				    Catalogs = Table.SelectRows(Source, each [Kind] = "Database"),
+				    Schemas = if Table.IsEmpty(Catalogs) then Source else Catalogs{0}[Data],
+				    View = Schemas{[Name = "HolidayRush_BI"]}[Data]{[Name = "SupplierDecisions"]}[Data],
+				    Typed = Table.TransformColumnTypes(View, {{"SupplierId", type text}, {"Supplier", type text}, {"Decision", type text}, {"Description", type text}, {"DecideBy", type date}, {"Baskets", Int64.Type}, {"State", type text}})
+				in
+				    Typed
+
+	annotation PBI_ResultType = Table

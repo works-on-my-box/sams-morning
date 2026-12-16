@@ -1,0 +1,134 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
+  "name": "decisionsTable",
+  "position": {
+    "x": 16,
+    "y": 584,
+    "z": 4000,
+    "height": 120,
+    "width": 1248,
+    "tabOrder": 4000
+  },
+  "visual": {
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Decisions"
+                    }
+                  },
+                  "Property": "Supplier"
+                }
+              },
+              "queryRef": "Decisions.Supplier",
+              "nativeQueryRef": "Supplier"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Decisions"
+                    }
+                  },
+                  "Property": "Description"
+                }
+              },
+              "queryRef": "Decisions.Description",
+              "nativeQueryRef": "Description"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Decisions"
+                    }
+                  },
+                  "Property": "Decide by"
+                }
+              },
+              "queryRef": "Decisions.Decide by",
+              "nativeQueryRef": "Decide by"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Decisions"
+                    }
+                  },
+                  "Property": "Baskets"
+                }
+              },
+              "queryRef": "Decisions.Baskets",
+              "nativeQueryRef": "Baskets"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Decisions"
+                    }
+                  },
+                  "Property": "State"
+                }
+              },
+              "queryRef": "Decisions.State",
+              "nativeQueryRef": "State"
+            }
+          ]
+        }
+      },
+      "sortDefinition": {
+        "sort": [
+          {
+            "field": {
+              "Column": {
+                "Expression": {
+                  "SourceRef": {
+                    "Entity": "Decisions"
+                  }
+                },
+                "Property": "Decide by"
+              }
+            },
+            "direction": "Ascending"
+          }
+        ],
+        "isDefaultSort": false
+      }
+    },
+    "visualContainerObjects": {
+      "title": [
+        {
+          "properties": {
+            "show": {
+              "expr": {
+                "Literal": {
+                  "Value": "true"
+                }
+              }
+            },
+            "text": {
+              "expr": {
+                "Literal": {
+                  "Value": "'Sam's decisions that wait for this supplier (Sam's page, SCO issue state)'"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "drillFilterOtherVisuals": true
+  }
+}

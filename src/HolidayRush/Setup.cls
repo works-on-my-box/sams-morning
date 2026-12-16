@@ -1,7 +1,8 @@
 /// One-step setup of the Holiday Rush application inside the SCO namespace (SC):
 /// loads the CrunchCo data (Monday 14 Dec by default, the contest snapshot of Friday 11 Dec with the environment
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
-/// KPI definitions, creates Sam's user and the web applications of his page, the API and IRIS BI, adds the humidity
+/// KPI definitions, creates Sam's user, the user of the Power BI report (HolidayRush.BI.Report) and the web
+/// applications of his page, the API and IRIS BI, adds the humidity
 /// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the
 /// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with src/, tools/
 /// and the data (the Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml,
@@ -42,6 +43,7 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     do ..BuildCubes()
     do ..LoadKpis(root_"/src/kpi")
     do ..CreateSam(..#SAMPASSWORD)
+    do ##class(HolidayRush.BI.Report).CreateUser()
     do ..CreateWebApp()
     do ..CreatePageApp(root_"/src/web/")
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)

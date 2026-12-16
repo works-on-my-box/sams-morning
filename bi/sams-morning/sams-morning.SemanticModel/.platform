@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "SemanticModel",
+    "displayName": "sams-morning"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "0d8f4c1a-3c55-4c1e-8f7e-5b9e1d2a7c42"
+  }
+}

@@ -1,0 +1,189 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
+  "name": "lateShipmentsTable",
+  "position": {
+    "x": 312,
+    "y": 252,
+    "z": 3000,
+    "height": 316,
+    "width": 952,
+    "tabOrder": 3000
+  },
+  "visual": {
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "State"
+                }
+              },
+              "queryRef": "Late shipments.State",
+              "nativeQueryRef": "State"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Supplier"
+                }
+              },
+              "queryRef": "Late shipments.Supplier",
+              "nativeQueryRef": "Supplier"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Purchase order"
+                }
+              },
+              "queryRef": "Late shipments.Purchase order",
+              "nativeQueryRef": "Purchase order"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Shipment"
+                }
+              },
+              "queryRef": "Late shipments.Shipment",
+              "nativeQueryRef": "Shipment"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Promised"
+                }
+              },
+              "queryRef": "Late shipments.Promised",
+              "nativeQueryRef": "Promised"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Arrived"
+                }
+              },
+              "queryRef": "Late shipments.Arrived",
+              "nativeQueryRef": "Arrived"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Expected (ETA)"
+                }
+              },
+              "queryRef": "Late shipments.Expected (ETA)",
+              "nativeQueryRef": "Expected (ETA)"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Late shipments"
+                    }
+                  },
+                  "Property": "Days late"
+                }
+              },
+              "queryRef": "Late shipments.Days late",
+              "nativeQueryRef": "Days late"
+            }
+          ]
+        }
+      },
+      "sortDefinition": {
+        "sort": [
+          {
+            "field": {
+              "Column": {
+                "Expression": {
+                  "SourceRef": {
+                    "Entity": "Late shipments"
+                  }
+                },
+                "Property": "State"
+              }
+            },
+            "direction": "Descending"
+          },
+          {
+            "field": {
+              "Column": {
+                "Expression": {
+                  "SourceRef": {
+                    "Entity": "Late shipments"
+                  }
+                },
+                "Property": "Days late"
+              }
+            },
+            "direction": "Descending"
+          }
+        ],
+        "isDefaultSort": false
+      }
+    },
+    "visualContainerObjects": {
+      "title": [
+        {
+          "properties": {
+            "show": {
+              "expr": {
+                "Literal": {
+                  "Value": "true"
+                }
+              }
+            },
+            "text": {
+              "expr": {
+                "Literal": {
+                  "Value": "'Late and overdue shipments (SCO rule: more than 8 hours after the promised time)'"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "drillFilterOtherVisuals": true
+  }
+}

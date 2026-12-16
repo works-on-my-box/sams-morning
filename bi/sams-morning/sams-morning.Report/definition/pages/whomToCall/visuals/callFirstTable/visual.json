@@ -1,0 +1,176 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/report/definition/visualContainer/2.7.0/schema.json",
+  "name": "callFirstTable",
+  "position": {
+    "x": 312,
+    "y": 16,
+    "z": 2000,
+    "height": 220,
+    "width": 952,
+    "tabOrder": 2000
+  },
+  "visual": {
+    "visualType": "tableEx",
+    "query": {
+      "queryState": {
+        "Values": {
+          "projections": [
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "Call order"
+                }
+              },
+              "queryRef": "Who to call first.Call order",
+              "nativeQueryRef": "Call order"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "Supplier"
+                }
+              },
+              "queryRef": "Who to call first.Supplier",
+              "nativeQueryRef": "Supplier"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "Overdue in transit"
+                }
+              },
+              "queryRef": "Who to call first.Overdue in transit",
+              "nativeQueryRef": "Overdue in transit"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "In transit"
+                }
+              },
+              "queryRef": "Who to call first.In transit",
+              "nativeQueryRef": "In transit"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "Late deliveries"
+                }
+              },
+              "queryRef": "Who to call first.Late deliveries",
+              "nativeQueryRef": "Late deliveries"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "On time"
+                }
+              },
+              "queryRef": "Who to call first.On time",
+              "nativeQueryRef": "On time"
+            },
+            {
+              "field": {
+                "Column": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "Delivered"
+                }
+              },
+              "queryRef": "Who to call first.Delivered",
+              "nativeQueryRef": "Delivered"
+            },
+            {
+              "field": {
+                "Measure": {
+                  "Expression": {
+                    "SourceRef": {
+                      "Entity": "Who to call first"
+                    }
+                  },
+                  "Property": "On-time delivery"
+                }
+              },
+              "queryRef": "Who to call first.On-time delivery",
+              "nativeQueryRef": "On-time delivery"
+            }
+          ]
+        }
+      },
+      "sortDefinition": {
+        "sort": [
+          {
+            "field": {
+              "Column": {
+                "Expression": {
+                  "SourceRef": {
+                    "Entity": "Who to call first"
+                  }
+                },
+                "Property": "Call order"
+              }
+            },
+            "direction": "Ascending"
+          }
+        ],
+        "isDefaultSort": false
+      }
+    },
+    "visualContainerObjects": {
+      "title": [
+        {
+          "properties": {
+            "show": {
+              "expr": {
+                "Literal": {
+                  "Value": "true"
+                }
+              }
+            },
+            "text": {
+              "expr": {
+                "Literal": {
+                  "Value": "'Who to call first: shipments past the promised time today, then late deliveries'"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "drillFilterOtherVisuals": true
+  }
+}

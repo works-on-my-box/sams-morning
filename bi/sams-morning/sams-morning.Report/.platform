@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Report",
+    "displayName": "sams-morning"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "6f1c2f0e-6a43-4a4e-9a55-2c3b8f6f0b11"
+  }
+}
