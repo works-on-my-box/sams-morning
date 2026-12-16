@@ -403,9 +403,9 @@ def run(t):
              "Sorted: the biggest decision due by {} {} {} first (baskets, then dollars), then the rest by last day".format(
                  sunday.strftime("%a"), sunday.day, sunday.strftime("%b"))),
             ([r.get("decision") for r in listed["decisions"]], [r.get("group") for r in listed["decisions"]], listed.get("sortRule")))
-    # the order of the decision s210b, on both datasets with the sample storm (FORECAST=saved moves the damp-air row)
+    # the order of decision s210b, on both datasets with the sample storm (FORECAST=saved moves the damp-air row)
     expected_order = {"2026-12-14": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-expired", "3-boundaryThisWeek", "5-2026-12-17", "3-boundaryLater"],
-             "2026-12-11": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-boundaryThisWeek", "3-expired", "5-2026-12-14", "3-boundaryLater"]}
+                      "2026-12-11": ["1-PART008", "4-pastDue", "3-pastBoundary", "3-boundaryThisWeek", "3-expired", "5-2026-12-14", "3-boundaryLater"]}
     if as_of in expected_order and dataset_source(as_of) == "sample":
         t.check(NAME + "the list: the order expected for " + as_of, expected_order[as_of], [r.get("decision") for r in listed["decisions"]])
     # type 2, shipments that hold orders, only with a stake (rule P3): the stake of each supplier's cautious delay and of
