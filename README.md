@@ -2,7 +2,7 @@
 
 **TL;DR.** Monday 14 Dec, 07:00: Sam gets seven decisions, the biggest first, each with its options, what they close and what they cost. He presses "Decide" on one, and SCO places the purchase order: 1,024 Dark Chocolate Santas from North Pole Confections for $3,328, with its own number in the SCO data; then SCO closes the issue under Sam's name. The Monday is computed from the contest snapshot of Friday 11 Dec by five rules with no random draws: 49 deliveries arrived, 147 store orders came in, 67 shipped.
 
-**Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Video** (3 min): <video link> · **Three-minute tour**: [below](#three-minute-tour) · **Install**: one command, [below](#install)
+**Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Three-minute tour**: [below](#three-minute-tour) · **Install**: one command, [below](#install)
 
 ## Three-minute tour
 
@@ -44,7 +44,7 @@ Late suppliers, expiring stock and damp air are all on the page, and the four co
 Requires Docker with Compose, nothing else: no keys, no logins, no local InterSystems installation (the check commands in the table below use `curl`; `./setup.sh` and `./test.sh` do not).
 
 ```bash
-git clone <this repository> holidayrush && cd holidayrush
+git clone https://github.com/works-on-my-box/sams-morning.git holidayrush && cd holidayrush
 ./setup.sh
 ```
 
