@@ -3,6 +3,7 @@
 # and waits until the API answers. Ports: WEB_PORT (default 52773), SUPERSERVER_PORT (default 1972).
 # SAM_PASSWORD: another password for Sam (default holidayrush), set on the running instance.
 # DATASET=snapshot: the contest snapshot of Friday 11 Dec instead of Monday 14 Dec (dataset-monday/, the default).
+# FORECAST=saved: the Open-Meteo forecast saved for the warehouse on Monday 14 Dec instead of the sample storm.
 # DEMO_SLOTS=12: seats for an open demo, each visitor decides on a seat of his own (0, the default: one shared page).
 set -e
 cd "$(dirname "$0")"
@@ -27,8 +28,11 @@ for i in $(seq 1 120); do
       done
     fi
     echo "Ready."
-    echo "Sam's page:        http://localhost:$WEB_PORT/holidayrush/ (no login)"
-    echo "Management Portal: http://localhost:$WEB_PORT/csp/sys/%25CSP.Portal.Home.zen?\$NAMESPACE=SC"
+    # WEB_PORT with an address (127.0.0.1:52773) is the address itself
+    case "$WEB_PORT" in *:*) web=$WEB_PORT ;; *) web=localhost:$WEB_PORT ;; esac
+    if [ "${DEMO_LOGIN:-1}" = "0" ]; then login="sign in as sam"; else login="no login"; fi
+    echo "Sam's page:        http://$web/holidayrush/ ($login)"
+    echo "Management Portal: http://$web/csp/sys/%25CSP.Portal.Home.zen?\$NAMESPACE=SC"
     exit 0
   fi
   sleep 2
