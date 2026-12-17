@@ -26,7 +26,7 @@
 | Docker Container Usage | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh`, see [Install](#install) | + |
 | IPM Package Deployment | `module.xml`: the package `sams-morning` installs the app into a running SCO with one line; every phase ends with `SUCCESS` and `zpm "list"` shows `sams-morning 1.0.1`, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco) | + |
 | Online Demo | https://sams-morning.treadlehq.com/holidayrush/ (no login; each visitor decides on a seat of his own) | + |
-| Implement an InterSystems Community Idea | [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282), done inside DeepSeeWeb as a DSW addon (`dsw/pdfReport.js`): the widgets of any dashboard on one or several sheets, printed to one PDF in the browser by DSW. Sam prints his Monday sheet from DSW, where he reads the numbers, with no right to edit a dashboard. See [Monday sheet as a PDF from DeepSeeWeb](#monday-sheet-as-a-pdf-from-deepseeweb); check: `node tests/dsw_pdf.js` | + |
+| Implement an InterSystems Community Idea | [DPI-I-282](https://ideas.intersystems.com/ideas/DPI-I-282) ("organize widgets on a list or several, and then print this view in a PDF file", within DeepSeeWeb): a DeepSeeWeb addon, [`dsw/pdfReport.ts`](dsw/pdfReport.ts), that works on any DSW dashboard: put its widgets on sheets, press "PDF", DSW makes the file in the browser (not the app's `/bi/pdf` REST call). Sam prints his Monday sheet from DSW, where he reads the numbers. [Sample PDF](docs/monday-sheet-dsw.pdf), [screen](docs/dsw-monday-sheet.png), section [Monday sheet as a PDF from DeepSeeWeb](#monday-sheet-as-a-pdf-from-deepseeweb); check: `node tests/dsw_pdf.js` | + |
 | Find a Bug in Supply Chain Orchestrator | [#17](https://github.com/intersystems-community/sco-bug-reports/issues/17): the Data API returns a Date attribute of a custom object as an internal day number in its list and search; [#19](https://github.com/intersystems-community/sco-bug-reports/issues/19): two KPI issue steps for the same KPI at the same time close its valid open issues as no longer valid | + |
 | Complete the Survey | | |
 | First Article on Developer Community | [From a Click to a Purchase Order: Closing SCO Issues Through Workflow and the Data API](https://community.intersystems.com/post/click-purchase-order-closing-sco-issues-through-workflow-and-data-api): how "Decide" on Sam's page becomes a purchase order in SCO and closes its issue | + |
@@ -136,6 +136,28 @@ Three consequences that are easy to miss:
 
 `./test.sh` checks the running app: it computes the expected numbers itself, from the CSV files of the data the app loaded (`dataset-monday/` or, after `DATASET=snapshot ./setup.sh`, `dataset/`, the copies in the image) for tasks 1, 2 and 4, for the usable stock count and for the effects of Sam's options, and from the saved Open-Meteo answer `data/weather/open-meteo-sample.json` for task 3 (with `FORECAST=saved`, the damp-air decision from `data/weather/open-meteo-2026-12-14.json`; it also checks that the humidity service asked the container `weather` over HTTP and that this container has no port on the host), and compares them with the answers of the checks above. It also checks the weekend replay from the CSV files alone (`tests/check_weekend_replay.py`, below). One `ok` or `FAIL` line per check (586 checks on Monday, 564 on the snapshot; with `DEMO_SLOTS=12`, 614 and 592) and a `time` line for each time measured, exit code 0 only when all checks are `ok`. The times in the checks are budgets for a machine with two cores: on a smaller one some time lines say `slow` with the time measured and its budget, and the numbers are checked all the same (`STRICT_TIMING=1 ./test.sh` makes the times checks too). Two checks wait for a second of the minute, each up to a minute: one sends the full reset so that SCO's closes of its issues pass second 0, the other sends a refresh of the decisions so that its KPI issue step would begin at second 59, next to SCO's own step; a check of every refresh, full reset and run of the humidity feed says that its step began outside that moment, not while SCO's task ran and not within 2 seconds after it. It needs only Docker: it runs with the Python of the SCO image in a one-off container next to the app. One file: `./test.sh test_task2_next_lot.py`. With `DEMO_LOGIN=0` and another password for Sam: `SAM_PASSWORD=... ./test.sh`.
 
+## Monday sheet as a PDF from DeepSeeWeb
+
+The idea [DPI-I-282](https://ideas.intersystems.com/ideas/DPI-I-282): "a feature in IRIS BI (DeepSee Web) to organize widgets on a list or several, and then print this view in a PDF file", carried out "exclusively within the DeepSeeWeb ecosystem". It is done here as a DeepSeeWeb (DSW) addon: [`dsw/pdfReport.ts`](dsw/pdfReport.ts), the portlet `DSW.Addons.pdfReport`, built with DSW's own addon mechanism (`Addons.md` of DeepSeeWeb). In DSW you put the widgets of a dashboard on one or several sheets and press "PDF"; DSW makes the file in the browser, with no call to the app's REST API and no other address.
+
+Sam walks the warehouse on Monday morning with his sheet on paper: the three tiers on one page, today's decisions on the other. He prints it from DSW, where he reads the same numbers, with no right to edit a dashboard.
+
+DSW can already export one chart (it sends the chart to the Highcharts export server, so without internet nothing comes) and print one chart through the browser's print window. A sheet of several widgets in one PDF it did not have.
+
+1. `./setup.sh` (or the IPM install) installs DSW from the IPM registry with the addon. Open http://localhost:52773/dsw/index.html: user `sam`, password `holidayrush`, namespace `SC`, then the folder "Holiday Rush" and the dashboard "Monday sheet in DSW".
+2. The widget "PDF report" lists the other widgets of the dashboard. Put each on "Sheet 1", "Sheet 2" or "Not printed", and order them with the arrows. DSW keeps the arrangement in its own settings of the dashboard's widgets, so it is there the next morning in the same browser.
+3. Press "PDF". The browser saves the file: a page per sheet, the dashboard title and the sheet at the top, each widget with its title, pivot tables as text (what DSW shows), charts as pictures, the date and the page number at the bottom. Sample: [docs/monday-sheet-dsw.pdf](docs/monday-sheet-dsw.pdf).
+
+![The Monday sheet in DSW with the PDF report](docs/dsw-monday-sheet.png)
+
+- **Any DSW dashboard, without this app.** The addon is not tied to the app's data. In any DSW: put `pdfReport.js` into the folder `addons` of the web application `/dsw`, open a dashboard, add a widget of type portlet `DSW.Addons.pdfReport`. Here the dashboard "Warehouse in DSW" has it too, with a bar chart, which comes out as a picture. The two dashboards "… in DSW" are only the layout of Sam's sheets for DSW (DSW lays out widgets on its own grid); the feature is the addon.
+- **Check.** `node tests/dsw_pdf.js` (Playwright, as `tests/judge_path.js`): Sam in DSW, the sheets arranged and kept after a reload, the PDF of 2 pages with the numbers of his first screen, no request to the REST API or to another host while it is made, the same addon on "Warehouse in DSW" with the chart as a picture. `./test.sh test_dsw.py`: DSW and the addon installed, Sam's two DSW dashboards, his rights.
+- **On the online demo** DSW is closed; it runs in Docker and with the IPM install. The sample PDF and the screen above are from a fresh install.
+- **Source.** [`dsw/pdfReport.ts`](dsw/pdfReport.ts) (built in a DeepSeeWeb clone with `npm run build:addons`, packed with jsPDF by `dsw/pack.js` into `dsw/pdfReport.js`), the setup `src/HolidayRush/BI/Dsw.cls`.
+- **Install hardening, not part of the idea.** In this install Sam only reads dashboards in DSW: `src/HolidayRush/BI/DswRest.cls` serves `/MDX2JSON` and opens its two calls that save a dashboard (`/saveWidget`, `/deleteWidget`) only to a user with the IRIS BI right to edit dashboards (`%DeepSee_PortalEdit`).
+
+The button "Monday sheet (PDF)" on Sam's page and the section below are an older feature of the app: the PDF of an IRIS BI dashboard through the app's REST call. It is not the implementation of the idea.
+
 ## PDF of any IRIS BI dashboard
 
 One call gives the PDF of any IRIS BI dashboard by its name, with every widget and its values at that moment:
@@ -163,24 +185,6 @@ curl -s -u sam:holidayrush -o monday-sheet.pdf "http://localhost:52773/api/holid
 - **After a decision.** SCO keeps its own `IssueCube` current once a minute (its master task). The two cubes of the sheet are kept in step by `HolidayRush.BI.SheetSync`, a service of the SCO production that looks every 2 seconds: after "Decide" the sheet shows the decision decided by `sam` and the strip of the page within seconds (6–8 s measured, about 5 s of it SCO closing the issue).
 - **In IRIS BI:** http://localhost:52773/csp/holidayrush/_DeepSee.UserPortal.DashboardViewer.zen?DASHBOARD=Holiday%20Rush/Monday%20sheet.dashboard (`sam` / `holidayrush`).
 - **Check.** `./test.sh test_monday_sheet.py` reads the PDF, checks every table against IRIS BI and every number against `/api/holidayrush/morning/numbers` and the strip of `/api/holidayrush/morning/decisions`, then makes one decision as Sam, checks that the sheet follows, and starts over.
-
-## Monday sheet as a PDF from DeepSeeWeb
-
-Sam walks the warehouse on Monday morning with his sheet on paper: the three tiers on one page, today's decisions on the other. He prints it from DeepSeeWeb (DSW), where he reads the same numbers, with no right to edit a dashboard. This is the idea [DPI-I-282](https://ideas.intersystems.com/ideas/DPI-I-282), done inside DSW: put the widgets of a dashboard on one or several sheets, then print this view to a PDF file.
-
-DSW can already export one chart (it sends the chart to the Highcharts export server, so without internet nothing comes) and print one chart through the browser's print window. A sheet of several widgets in one PDF it did not have. The app adds it as a DSW addon, `dsw/pdfReport.js` (the portlet `DSW.Addons.pdfReport`): DSW's own addon mechanism, so it works on any dashboard that has the widget, and the PDF is made in the browser by DSW, with no call to the app's REST API and no other address.
-
-1. `./setup.sh` (or the IPM install) installs DSW from the IPM registry with the addon. Open http://localhost:52773/dsw/index.html: user `sam`, password `holidayrush`, namespace `SC`, then the folder "Holiday Rush" and the dashboard "Monday sheet in DSW".
-2. The widget "PDF report" lists the other widgets of the dashboard. Put each on "Sheet 1", "Sheet 2" or "Not printed", and order them with the arrows. DSW keeps the arrangement with the other settings of the dashboard's widgets (in the browser), so it is there the next morning.
-3. Press "PDF". The browser saves the file: a page per sheet, the dashboard title and the sheet at the top, each widget with its title, pivot tables as text (what DSW shows), charts as pictures, the date and the page number at the bottom. Sample: [docs/monday-sheet-dsw.pdf](docs/monday-sheet-dsw.pdf).
-
-![The Monday sheet in DSW with the PDF report](docs/dsw-monday-sheet.png)
-
-- **Any dashboard.** The addon is not tied to the app's data: the dashboard "Warehouse in DSW" has it too, with a bar chart, which comes out as a picture. To put it on another dashboard, add a widget of type portlet `DSW.Addons.pdfReport`.
-- **Rights.** Sam views the dashboards in DSW, as in IRIS BI. The two MDX2JSON calls that save a dashboard (`/saveWidget`, `/deleteWidget`) are open only to a user with the IRIS BI right to edit dashboards (`%DeepSee_PortalEdit`); without that, MDX2JSON would let anyone who reads a dashboard change it.
-- **Check.** `node tests/dsw_pdf.js` (Playwright, as `tests/judge_path.js`): Sam in DSW, the sheets arranged and kept after a reload, the PDF of 2 pages with the numbers of his first screen, no request to the REST API or to another host while it is made, the same addon on "Warehouse in DSW" with the chart as a picture. `./test.sh test_dsw.py`: DSW and the addon installed, Sam's two DSW dashboards, his rights.
-- **On the online demo** DSW is closed; it runs in Docker and with the IPM install.
-- **Source.** `dsw/pdfReport.ts` (built in a DeepSeeWeb clone with `npm run build:addons`, packed with jsPDF by `dsw/pack.js`), the setup `src/HolidayRush/BI/Dsw.cls` and `DswRest.cls`.
 
 ## Power BI report
 
