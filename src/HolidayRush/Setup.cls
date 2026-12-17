@@ -3,10 +3,11 @@
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
 /// KPI definitions, creates Sam's user, the user of the Power BI report (HolidayRush.BI.Report) and the web
 /// applications of his page, the API and IRIS BI, adds the humidity
-/// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues and builds the
-/// cubes of the Monday sheet. Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with src/, tools/
-/// and the data (the Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml,
-/// where the data is fetched by the setup itself).
+/// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues, builds the
+/// cubes of the Monday sheet and sets up DeepSeeWeb for Sam with its PDF report (HolidayRush.BI.Dsw).
+/// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with src/, tools/ and the data (the
+/// Docker image; the IPM package sams-morning runs it on its copy in the manager directory, module.xml, where the data
+/// is fetched by the setup itself).
 /// Sam's password: holidayrush; another one is set after the build by SamPassword (./setup.sh with
 /// SAM_PASSWORD). The page signs in as Sam by itself unless DEMO_LOGIN is 0.
 Class HolidayRush.Setup
@@ -55,7 +56,8 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     do ..WarmUp()
     do ..OpenDecisions()
     do ..MondaySheet()
-    quit $$$OK
+    // DeepSeeWeb for Sam with the PDF report (DSW is installed first: a dependency of the IPM package, a step of the Docker build)
+    quit ##class(HolidayRush.BI.Dsw).Setup(root)
 }
 
 /// The CrunchCo data into <var>root</var> by tools/fetch_dataset.py of root: the 17 files of the contest snapshot and

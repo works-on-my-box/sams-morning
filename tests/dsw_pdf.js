@@ -1,0 +1,203 @@
+// The PDF report of DeepSeeWeb (the DSW addon dsw/pdfReport.js) as Sam, in a browser without a window (not part of
+// ./test.sh: it needs a browser). Run against the app (./setup.sh first):
+//   node tests/dsw_pdf.js [app URL] [folder for the PDF files and screenshots]
+// Needs Node and Playwright, as tests/judge_path.js.
+// 1. DSW, login sam: the dashboard "Holiday Rush / Monday sheet (DSW)" with the PDF report listing its 7 widgets.
+// 2. Sheet 1: "Stock: lots" moved first, then the three other tiers; Sheet 2: "Decisions today" and "Today's
+//    decisions"; "Decisions as SCO issues" not printed. The arrangement is the same after a reload.
+// 3. "PDF": the browser downloads a PDF of 2 pages, each sheet on its page with its widgets in that order; its numbers
+//    are those of Sam's first screen (GET /api/holidayrush/morning/numbers, the same tiers; DSW writes 0 where IRIS BI
+//    writes 0.00, so the numbers are compared as numbers). No request to the app's REST API and none to another host
+//    while DSW makes the PDF: it is made in the browser.
+// 4. The same addon on "Holiday Rush / Warehouse (DSW)", a dashboard with a chart: every widget on Sheet 1, the chart a
+//    picture, the totals those of Sam's page (GET /api/holidayrush/dashboard).
+// The expected numbers are read with the superuser login of a local install (SAM_PASSWORD: Sam's password if another).
+// Exit code 0 only when every check is ok.
+"use strict";
+const path = require("path");
+const fs = require("fs");
+let pw;
+try { pw = require("playwright"); } catch (e) { pw = require("playwright-core"); }
+
+const APP = (process.argv[2] || "http://localhost:52773").replace(/\/+$/, "").replace(/\/holidayrush$/, "");
+const OUT = process.argv[3] || ".";
+const SAM = ["sam", process.env.SAM_PASSWORD || "holidayrush"];
+const SUPER = "Basic " + Buffer.from("superuser:SYS").toString("base64");
+const MONDAY = "Holiday Rush/Monday sheet in DSW.dashboard";
+const WAREHOUSE = "Holiday Rush/Warehouse in DSW.dashboard";
+let ok = 0, failed = 0;
+function check(name, expected, got) {
+  const pass = JSON.stringify(expected) === JSON.stringify(got);
+  if (pass) ok += 1; else failed += 1;
+  console.log(pass ? "ok: " + name : "FAIL: " + name + ": expected " + JSON.stringify(expected) + ", got " + JSON.stringify(got));
+}
+async function api(p) {
+  const r = await fetch(APP + p, { headers: { Authorization: SUPER } });
+  return r.json();
+}
+
+// --- the PDF as text: the pages of the page tree, each a list of lines (the strings of one baseline, left to right)
+function readPdf(buf) {
+  const s = buf.toString("latin1");
+  const objs = {};
+  for (const m of s.matchAll(/(\d+) 0 obj\s*([\s\S]*?)endobj/g)) objs[m[1]] = m[2];
+  const root = Object.values(objs).find(o => /\/Type \/Pages/.test(o));
+  const kids = root ? [...root.match(/\/Kids \[([^\]]*)\]/)[1].matchAll(/(\d+) 0 R/g)].map(m => m[1]) : [];
+  return kids.map(k => {
+    const contents = (objs[k].match(/\/Contents (\d+) 0 R/) || [])[1];
+    const stream = ((objs[contents] || "").match(/stream\r?\n([\s\S]*?)endstream/) || [])[1] || "";
+    const items = [];
+    for (const bt of stream.matchAll(/BT([\s\S]*?)ET/g)) {
+      let x = 0, y = 0, size = 0;
+      for (const op of bt[1].matchAll(/\/F\d+ ([\d.]+) Tf|([-\d.]+) ([-\d.]+) Td|\(((?:\\.|[^\\)])*)\) Tj/g)) {
+        if (op[1] !== undefined) size = Number(op[1]);
+        else if (op[2] !== undefined) { x = Number(op[2]); y = Number(op[3]); }
+        else items.push({ x, y, size, s: op[4].replace(/\\([()\\])/g, "$1") });
+      }
+    }
+    const lines = {};
+    for (const it of items) (lines[Math.round(it.y)] = lines[Math.round(it.y)] || []).push(it);
+    const ys = Object.keys(lines).map(Number).sort((a, b) => b - a);
+    return {
+      lines: ys.map(y => lines[y].sort((a, b) => a.x - b.x).map(it => it.s)),
+      // the titles of the widgets: the lines in 11 points
+      titles: ys.filter(y => lines[y].every(it => it.size === 11)).map(y => lines[y].map(it => it.s).join(" ")),
+      // the pictures the page draws (jsPDF names them /I0, /I1, ...)
+      images: (stream.match(/\/I\d+ Do\b/g) || []).length
+    };
+  });
+}
+const num = s => Number(String(s).replace(/,/g, ""));
+// the numbers of the first line that starts with <label>
+function rowOf(page, label) {
+  const line = page.lines.find(l => l[0] === label);
+  return line ? line.slice(1).filter(x => /^-?[\d,]+(\.\d+)?$/.test(x)).map(num) : null;
+}
+
+(async () => {
+  fs.mkdirSync(OUT, { recursive: true });
+  const browser = await pw.chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined });
+  const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true });
+  // every request of the browser: the app's REST API or another host while the PDF is made is a failure
+  const requests = [];
+  context.on("request", r => requests.push(r.url()));
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", e => errors.push(String(e)));
+
+  // 1. DSW as Sam
+  await page.goto(APP + "/dsw/index.html#/login", { waitUntil: "networkidle" });
+  await page.fill("#dswLogin", SAM[0]);
+  await page.fill("#dswPasword", SAM[1]);
+  await page.fill("#ns", "SC");
+  await page.click("#login");
+  await page.waitForURL(/#\/SC/, { timeout: 30000 });
+  const open = async (dashboard, pivots, charts) => {
+    await page.goto(APP + "/dsw/index.html#/SC/" + encodeURI(dashboard), { waitUntil: "networkidle" });
+    await page.waitForSelector("dsw-pdf-report tr.pdfr-row", { timeout: 60000 });
+    // every pivot table with its cells, every chart drawn
+    await page.waitForFunction(([p, c]) => document.querySelectorAll("gridster-item .lpt-tableBlock td").length > 0
+      && [...document.querySelectorAll("gridster-item")].filter(i => i.querySelector(".lpt-tableBlock td")).length === p
+      && document.querySelectorAll("gridster-item svg.highcharts-root .highcharts-series").length >= c, [pivots, charts], { timeout: 60000 });
+    await page.waitForTimeout(1000);
+  };
+  const rows = () => page.evaluate(() => [...document.querySelectorAll("dsw-pdf-report tr.pdfr-row")].map(r =>
+    [r.querySelector(".pdfr-title").textContent, Number(r.querySelector("select.pdfr-sheet").value)]));
+  const row = title => page.locator("dsw-pdf-report tr.pdfr-row").filter({ has: page.locator("td.pdfr-title", { hasText: new RegExp("^" + title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$") }) });
+  await open(MONDAY, 7, 0);
+  const tiers = ["This week: store orders", "Next weeks: plan to 31 Jan", "Component that runs out", "Stock: lots"];
+  const decisions = ["Decisions today", "Decisions as SCO issues", "Today's decisions"];
+  check("1. DSW as sam, Monday sheet (DSW): the PDF report lists the 7 other widgets, each on Sheet 1",
+    [...tiers, ...decisions].map(t => [t, 1]), await rows());
+  await page.screenshot({ path: path.join(OUT, "dsw-monday-sheet.png") });
+
+  // 2. the arrangement: "Stock: lots" first, decisions on Sheet 2, the SCO issues not printed
+  for (let i = 0; i < 3; i++) await row("Stock: lots").locator("button.pdfr-up").click();
+  await row("Decisions today").locator("select.pdfr-sheet").selectOption("2");
+  await row("Today's decisions").locator("select.pdfr-sheet").selectOption("2");
+  await row("Decisions as SCO issues").locator("select.pdfr-sheet").selectOption("0");
+  const arranged = [["Stock: lots", 1], ["This week: store orders", 1], ["Next weeks: plan to 31 Jan", 1], ["Component that runs out", 1],
+    ["Decisions today", 2], ["Decisions as SCO issues", 0], ["Today's decisions", 2]];
+  check("2. arranged: Stock: lots first, the decisions on Sheet 2, the SCO issues not printed", arranged, await rows());
+  await page.reload({ waitUntil: "networkidle" });
+  await open(MONDAY, 7, 0);
+  check("2. the arrangement after a reload (kept in the DSW settings of the dashboard)", arranged, await rows());
+  check("2. kept in the browser's storage of DSW", true, await page.evaluate(() => /pdfReport/.test(localStorage.getItem("userSettings") || "")));
+  await page.screenshot({ path: path.join(OUT, "dsw-monday-sheet-arranged.png") });
+
+  // 3. PDF
+  const pdfOf = async (file) => {
+    const before = requests.length;
+    const t0 = Date.now();
+    const [download] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), page.click("dsw-pdf-report button.pdfr-print")]);
+    const f = path.join(OUT, file);
+    await download.saveAs(f);
+    const during = requests.slice(before);
+    return { buf: fs.readFileSync(f), ms: Date.now() - t0, name: download.suggestedFilename(), during };
+  };
+  const monday = await pdfOf("monday-sheet-dsw.pdf");
+  console.log("time: PDF of the Monday sheet: " + monday.ms + " ms, " + monday.buf.length + " bytes, " + monday.name);
+  check("3. PDF: a PDF file", "%PDF-", monday.buf.slice(0, 5).toString());
+  check("3. PDF: no request to the app's REST API or to another host while it is made", [],
+    monday.during.filter(u => /\/api\/holidayrush\//.test(u) || !u.startsWith(APP) && !/^(data|blob):/.test(u)));
+  const pages = readPdf(monday.buf);
+  check("3. PDF: 2 pages, a sheet on each", 2, pages.length);
+  check("3. page 1: Sheet 1, its widgets in the order set", ["Stock: lots", ...tiers.slice(0, 3)], pages[0] ? pages[0].titles : null);
+  check("3. page 2: Sheet 2, without the widget not printed", ["Decisions today", "Today's decisions"], pages[1] ? pages[1].titles : null);
+  check("3. every page: the dashboard title, the sheet, the page number",
+    [["Holiday Rush / Monday sheet (DSW)", "Sheet 1"], ["Holiday Rush / Monday sheet (DSW)", "Sheet 2"], "Page 1 of 2", "Page 2 of 2"],
+    pages.length === 2 ? [pages[0].lines[0], pages[1].lines[0], pages[0].lines[pages[0].lines.length - 1].slice(-1)[0], pages[1].lines[pages[1].lines.length - 1].slice(-1)[0]] : null);
+
+  // the numbers of Sam's first screen
+  const n = await api("/api/holidayrush/morning/numbers");
+  const o = n.openOrders, plan = n.plan, stock = n.stock;
+  const group = g => [g.orders, g.baskets, g.stores, Math.round(g.usd * 100) / 100, g.partlyShipped.orders];
+  const p1 = pages[0] || { lines: [] };
+  check("3. tier 1, this week's store orders = /morning/numbers (orders, baskets, stores, dollars, partly shipped)", group(o.week), rowOf(p1, "This week"));
+  check("3. tier 1, past due = /morning/numbers", group(o.pastDue), rowOf(p1, "Past due"));
+  check("3. tier 2, plan to 31 Jan, all products = /morning/numbers (cannot be assembled, plan baskets)", [plan.short, plan.baskets], rowOf(p1, "All products to 31 Jan"));
+  const comp = Object.entries(plan.byComponent).filter(([, x]) => x.short > 0).map(([c, x]) => {
+    const d = new Date(x.firstShortDay + "T00:00:00Z");
+    return [d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).replace(",", "") + " " + c, x.short];
+  });
+  const compRows = p1.lines.map(l => l.join(" ")).filter(t => comp.some(([label]) => t.startsWith(label + " ")));
+  check("3. tier 2, the component that runs out, its day and its baskets = /morning/numbers byComponent",
+    comp.map(([label, v]) => label + " " + v.toLocaleString("en-US")), compRows);
+  for (const [label, key] of [["Will not ship before their ship-by day", "wontMakeIt"], ["Already past their ship-by day", "pastBoundary"], ["Expired", "expired"]]) {
+    check("3. tier 3, stock lots: " + label + " = /morning/numbers (lots, units, dollars)", ["lots", "units", "usd"].map(k => stock[key][k]), rowOf(p1, label));
+  }
+  const d = await api("/api/holidayrush/morning/decisions");
+  const p2 = pages[1] || { lines: [] };
+  const s = d.strip;
+  check("3. Sheet 2: the strip = /morning/decisions (decisions, made, without a decision: baskets, orders, plan; decided, waiting; closed)",
+    [s.decisions, s.made, s.withoutDecision.baskets, s.withoutDecision.orders, s.withoutDecision.plan, s.decidedWaiting.baskets, s.decidedWaiting.coveredToday, s.tooLateToday.baskets],
+    rowOf(p2, "Today"));
+
+  // 4. the same addon on another dashboard, with a chart
+  await open(WAREHOUSE, 6, 1);
+  const wrows = await rows();
+  check("4. Warehouse (DSW): the PDF report lists its 7 other widgets (6 pivot tables, a chart), each on Sheet 1",
+    [7, true], [wrows.length, wrows.every(r => r[1] === 1)]);
+  await page.screenshot({ path: path.join(OUT, "dsw-warehouse.png") });
+  const wh = await pdfOf("warehouse-dsw.pdf");
+  console.log("time: PDF of the Warehouse: " + wh.ms + " ms, " + wh.buf.length + " bytes");
+  const wpages = readPdf(wh.buf);
+  const wtitles = wrows.map(r => r[0]);
+  check("4. PDF: every widget with its title, in the order of the list", wtitles, [].concat(...wpages.map(p => p.titles)));
+  check("4. PDF: the chart as a picture (one JPEG image drawn)", [1, true],
+    [wpages.reduce((a, p) => a + p.images, 0), /\/Subtype \/Image[\s\S]*?\/Filter \/DCTDecode/.test(wh.buf.toString("latin1"))]);
+  check("4. PDF: no request to the app's REST API or to another host while it is made", [],
+    wh.during.filter(u => /\/api\/holidayrush\//.test(u) || !u.startsWith(APP) && !/^(data|blob):/.test(u)));
+  const k = (await api("/api/holidayrush/dashboard")).kpis;
+  const ex = k.expiringInventory;
+  const wl = { lines: [].concat(...wpages.map(p => p.lines)) };
+  check("4. PDF totals = page: expiring inventory (%, expired, too soon to ship, in stock)",
+    [Math.round(1000 * ex.units / ex.inStockUnits) / 10, ex.expiredUnits, ex.tooSoonToShipUnits, ex.inStockUnits], rowOf(wl, "All categories"));
+  check("4. PDF totals = page: late store orders", [k.lateStoreOrders], rowOf(wl, "All stores"));
+
+  check("no error in the page", [], errors);
+  check("no request to another host during the run", [], requests.filter(u => !u.startsWith(APP) && !/^(data|blob):/.test(u)));
+  await browser.close();
+  console.log(ok + " ok, " + failed + " failed");
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error("FAIL: " + (e.stack || e)); process.exit(1); });

@@ -1,0 +1,10 @@
+// DeepSeeWeb (the IPM package dsw, with MDX2JSON) from the public IPM registry, a step of the Docker build: the IPM client
+// (in this image it installs from %SYS only), then dsw in the namespace SC. Without the network nothing installs and
+// iris session goes on: the check below stops the build then.
+s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c")
+zpm "enable -community"
+zn "SC"
+zpm "install dsw"
+if '##class(%Dictionary.CompiledClass).%ExistsId("%IPM.Storage.Module") || '##class(%IPM.Storage.Module).NameExists("dsw") || ($piece(##class(%IPM.Storage.Module).NameOpen("dsw").VersionString, ".") '= 4) { write "DeepSeeWeb 4 did not install (the build gets it from pm.community.intersystems.com)",! do $system.Process.Terminate(, 1) }
+write "DeepSeeWeb ", ##class(%IPM.Storage.Module).NameOpen("dsw").VersionString, " installed",!
+halt

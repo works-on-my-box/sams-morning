@@ -16,6 +16,8 @@ RUN python3 -B /opt/holidayrush/tools/fetch_dataset.py /opt/holidayrush
 
 COPY --chown=irisowner:irisowner src /opt/holidayrush/src
 COPY --chown=irisowner:irisowner data /opt/holidayrush/data
+# DeepSeeWeb: the script that installs it and the PDF report addon (dsw/pdfReport.js)
+COPY --chown=irisowner:irisowner dsw /opt/holidayrush/dsw
 COPY --chown=irisowner:irisowner iris.script /tmp/iris.script
 
 # the demo login of Sam's page (1: the page signs in as Sam by itself, 0: it asks); his password is set by ./setup.sh
@@ -30,7 +32,9 @@ ARG WEATHER_URL=
 ARG FORECAST=sample
 ENV FORECAST=$FORECAST
 
-# compile the app into the SC namespace, load the data, build the cubes, deploy KPIs, Sam's user, the web apps and the humidity feed
+# DeepSeeWeb from the public IPM registry first (the build stops without it), then compile the app into the SC
+# namespace, load the data, build the cubes, deploy KPIs, Sam's user, the web apps, the humidity feed and DSW for Sam
 RUN iris start IRIS \
+ && iris session IRIS -U %SYS < /opt/holidayrush/dsw/install-dsw.script \
  && iris session IRIS < /tmp/iris.script \
  && iris stop IRIS quietly
