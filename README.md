@@ -26,7 +26,7 @@
 | Docker Container Usage | The app runs on InterSystems IRIS in the SCO Community Edition container: `Dockerfile`, `docker-compose.yml`, `./setup.sh`, see [Install](#install) | + |
 | IPM Package Deployment | `module.xml`: the package `sams-morning` installs the app into a running SCO with one line; every phase ends with `SUCCESS` and `zpm "list"` shows `sams-morning 1.0.0`, see [Or with IPM, into a running SCO](#or-with-ipm-into-a-running-sco) | + |
 | Online Demo | https://sams-morning.treadlehq.com/holidayrush/ (no login; each visitor decides on a seat of his own) | + |
-| Implement an InterSystems Community Idea | [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282): any IRIS BI dashboard as a PDF in one call; Sam, who may only view dashboards, gets his Monday sheet, the numbers of his first screen, on paper. See [PDF of any IRIS BI dashboard](#pdf-of-any-iris-bi-dashboard); check: `./test.sh test_task4_dashboard_pdf.py` | + |
+| Implement an InterSystems Community Idea | | |
 | Find a Bug in Supply Chain Orchestrator | [#17](https://github.com/intersystems-community/sco-bug-reports/issues/17): the Data API returns a Date attribute of a custom object as an internal day number in its list and search; [#19](https://github.com/intersystems-community/sco-bug-reports/issues/19): two KPI issue steps for the same KPI at the same time close its valid open issues as no longer valid | + |
 | Complete the Survey | | |
 | First Article on Developer Community | | |
@@ -138,7 +138,7 @@ Three consequences that are easy to miss:
 
 ## PDF of any IRIS BI dashboard
 
-The idea [DPI-I-282 "PDF reports for IRIS BI"](https://ideas.intersystems.com/ideas/DPI-I-282) on the InterSystems Ideas portal asks to "organize widgets on a list or several, and then print this view in a PDF file". Here one call gives the PDF of any IRIS BI dashboard by its name, with every widget and its values at that moment:
+One call gives the PDF of any IRIS BI dashboard by its name, with every widget and its values at that moment:
 
 ```bash
 curl -s -u sam:holidayrush -o warehouse.pdf "http://localhost:52773/api/holidayrush/bi/pdf?dashboard=Holiday%20Rush/Warehouse"
