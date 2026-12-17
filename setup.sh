@@ -52,7 +52,8 @@ for i in $(seq 1 120); do
         echo "Streamlit page not started: no answer in 2 minutes (docker compose logs streamlit); the app is ready"
       fi
     else
-      reason=$(echo "$log" | grep -i "error" | tail -1)
+      # the last error line of the build, without the step number and the seconds the build prints before it
+      reason=$(echo "$log" | grep -i "error" | tail -1 | sed -E 's/^(#[0-9]+ )?[0-9]+\.[0-9]+ //')
       echo "Streamlit page not started: ${reason:-$(echo "$log" | tail -1)}; the app is ready"
     fi
     exit 0
