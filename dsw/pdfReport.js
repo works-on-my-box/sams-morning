@@ -581,7 +581,14 @@ async function raster(widget) {
     const bars = Array.from(widget.querySelectorAll('dsw-widget-header, dsw-widget-filter'));
     const top = Math.max(0, ...bars.map(b => b.getBoundingClientRect().bottom - box.top).filter(x => x < box.height));
     const drawn = await Promise.race([
-        h2c(widget, { backgroundColor: '#ffffff', scale: 2, logging: false, useCORS: false }),
+        // the copy of the page html2canvas draws from: the widget, the elements around it and the page's styles only
+        // (not the rest of the dashboard, not the scripts DSW preloads)
+        h2c(widget, {
+            backgroundColor: '#ffffff', scale: 2, logging: false, useCORS: false,
+            ignoreElements: (e) => e.closest('head')
+                ? e.tagName === 'LINK' && !/stylesheet/i.test(e.getAttribute('rel') || '')
+                : !(e.contains(widget) || widget.contains(e))
+        }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), RASTER_MS))
     ]);
     const w = Math.round(box.width), h = Math.round(box.height - top);
