@@ -6,3 +6,6 @@ dataset/
 dataset-monday/
 .DS_Store
 __pycache__/
+# what pip install ./streamlit leaves next to the module
+streamlit/build/
+*.egg-info/
