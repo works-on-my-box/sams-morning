@@ -29,7 +29,7 @@
 | Implement an InterSystems Community Idea | | |
 | Find a Bug in Supply Chain Orchestrator | [#17](https://github.com/intersystems-community/sco-bug-reports/issues/17): the Data API returns a Date attribute of a custom object as an internal day number in its list and search; [#19](https://github.com/intersystems-community/sco-bug-reports/issues/19): two KPI issue steps for the same KPI at the same time close its valid open issues as no longer valid | + |
 | Complete the Survey | | |
-| First Article on Developer Community | | |
+| First Article on Developer Community | [From a Click to a Purchase Order: Closing SCO Issues Through Workflow and the Data API](https://community.intersystems.com/post/click-purchase-order-closing-sco-issues-through-workflow-and-data-api): how "Decide" on Sam's page becomes a purchase order in SCO and closes its issue | + |
 | Second Article on Developer Community | | |
 | Video | Sam's Monday morning in the working app, 3 minutes: [on YouTube](https://youtu.be/2Jw12gPaWdw); the same file to download without registration: [Google Drive](https://drive.google.com/file/d/1siJChzOmFBoLKrSyNggTKz0XktlYQcc7/view) | + |
 
