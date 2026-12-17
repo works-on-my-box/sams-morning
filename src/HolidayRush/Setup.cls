@@ -2,7 +2,7 @@
 /// loads the CrunchCo data (Monday 14 Dec by default, the contest snapshot of Friday 11 Dec with the environment
 /// variable DATASET=snapshot) and sets the app's asOf to its day, rebuilds the SCO cubes and deploys the Business
 /// KPI definitions, creates Sam's user, the user of the Power BI report (HolidayRush.BI.Report) and the web
-/// applications of his page, the API and IRIS BI, adds the humidity
+/// applications of his page, the API, IRIS BI and the IRIS BI REST API (/api/holidayrush-bi), adds the humidity
 /// feed and the analysis of Sam's decisions to the SCO production, opens today's decisions as SCO issues, builds the
 /// cubes of the Monday sheet and sets up DeepSeeWeb for Sam with its PDF report (HolidayRush.BI.Dsw).
 /// Usage: do ##class(HolidayRush.Setup).Run("/opt/holidayrush"), the folder with src/, tools/ and the data (the
@@ -49,6 +49,7 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     do ..CreatePageApp(root_"/src/web/")
     do ..DemoLogin($system.Util.GetEnviron("DEMO_LOGIN") '= "0", ..#SAMPASSWORD)
     do ..CreateBIApp()
+    do ..CreateBIRestApp()
     do ..CreateScoCaller()
     do ..Weather(..ForecastFile(root))
     do ..AddHumidityService()
@@ -279,6 +280,37 @@ ClassMethod CreateBIApp()
     set props("Description") = "Holiday Rush: IRIS BI dashboards for Sam"
     set sc = ##class(Security.Applications).Create(name, .props)
     write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
+}
+
+/// Web application of the IRIS BI REST API for Sam: /api/holidayrush-bi, the classes of InterSystems that answer
+/// /api/deepsee (%DeepSee.REST.v3, Info and Data only) through the map of paths HolidayRush.BI.RestApi. Inside it Sam has
+/// the application role HolidayRushBI, as in /csp/holidayrush; /api/deepsee sets a request back to the login roles, and
+/// Sam has no database at login. Sam's user and /api/deepsee stay as they are.
+ClassMethod CreateBIRestApp()
+{
+    new $namespace
+    set $namespace = "%SYS"
+    set name = "/api/holidayrush-bi"
+    if ##class(Security.Applications).Exists(name) do ##class(Security.Applications).Delete(name)
+    set props("NameSpace") = "SC"
+    set props("DispatchClass") = "HolidayRush.BI.RestApi"
+    set props("AutheEnabled") = 32
+    set props("MatchRoles") = "HolidayRushSam:HolidayRushBI"
+    set props("Enabled") = 1
+    set props("Description") = "Holiday Rush: the IRIS BI REST API (Info and Data of %DeepSee.REST.v3) for Sam"
+    set sc = ##class(Security.Applications).Create(name, .props)
+    write "Web application ", name, ": ", $select($$$ISOK(sc): "created", 1: $system.Status.GetErrorText(sc)), !
+}
+
+/// Removes the web application /api/holidayrush-bi, whose class goes with the package (IPM uninstall).
+ClassMethod RemoveBIRestApp() As %Status
+{
+    new $namespace
+    set $namespace = "%SYS"
+    set name = "/api/holidayrush-bi"
+    set sc = $select(##class(Security.Applications).Exists(name): ##class(Security.Applications).Delete(name), 1: $$$OK)
+    write "Web application ", name, ": ", $select($$$ISOK(sc): "removed", 1: $system.Status.GetErrorText(sc)), !
+    quit sc
 }
 
 /// Adds the custom objects in <var>dir</var> (*.json) to the SCO data model through the SCO data model API

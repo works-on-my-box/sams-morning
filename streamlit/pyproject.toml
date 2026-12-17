@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iris-bi-streamlit"
+version = "1.0.0"
+description = "Run IRIS BI dashboards and pivot tables in Streamlit apps, over the IRIS BI REST API"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+# the client (iris_bi_streamlit/client.py) needs the Python standard library only; the pages need Streamlit, which
+# brings pandas
+dependencies = ["streamlit==1.68.0"]
+
+[tool.setuptools]
+packages = ["iris_bi_streamlit"]

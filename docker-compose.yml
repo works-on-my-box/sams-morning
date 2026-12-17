@@ -62,3 +62,30 @@ services:
       - type: bind
         source: ./webgateway
         target: /webgateway-shared
+
+  # IRIS BI in Streamlit (streamlit/): any dashboard, saved pivot table or MDX query of IRIS BI in SC, over the IRIS BI
+  # REST API, as the IRIS user who signs in; Sam's root of that API is /api/holidayrush-bi (his IRIS BI role there,
+  # HolidayRush.BI.RestApi). ./setup.sh starts it once the app is ready: it is built with packages from PyPI, and the app
+  # runs without it. Port on the host: STREAMLIT_PORT (default 8501)
+  streamlit:
+    build:
+      context: ./streamlit
+    init: true
+    hostname: streamlit
+    depends_on:
+      - webgateway
+    environment:
+      - IRIS_BI_SERVER=http://webgateway
+      # another root: IRIS_BI_ROOT=/api/deepsee ./setup.sh, for a user with the SC database among his login roles
+      - IRIS_BI_ROOT=${IRIS_BI_ROOT:-/api/holidayrush-bi}
+      - IRIS_BI_NAMESPACE=SC
+      - IRIS_BI_USER=sam
+      # a page of your own next to the app: Sam's Monday sheet and a number of his own on top of it
+      - IRIS_BI_PAGES=sam_example.py
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+    ports:
+      - "${STREAMLIT_PORT:-8501}:8501"

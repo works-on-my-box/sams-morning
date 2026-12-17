@@ -1,0 +1,13 @@
+# Streamlit settings of the app (read from the folder streamlit runs in): no usage statistics sent, no browser opened,
+# no welcome message (in a headless run Streamlit asks checkip.amazonaws.com for the external address to print in it).
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = true
+
+[logger]
+hideWelcomeMessage = true
+
+[client]
+toolbarMode = "minimal"

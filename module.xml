@@ -48,8 +48,11 @@
       <Invoke Class="HolidayRush.Setup" Method="Run" Phase="Configure" When="After" CheckStatus="true"><Arg>${mgrdir}holidayrush</Arg><Arg>${root}dataset</Arg></Invoke>
 
       <!-- on uninstall, before the app classes go: the app's hosts leave the SCO production, so that none is left
-           without its class; the data, the KPIs, the dashboards, Sam's user and the web applications stay -->
+           without its class, and so does the web application of the IRIS BI REST API for Sam (/api/holidayrush-bi, its
+           map of paths is a class of the app); the data, the KPIs, the dashboards, Sam's user and the other web
+           applications stay -->
       <Invoke Class="HolidayRush.Setup" Method="RemoveHosts" Phase="Unconfigure" When="Before"/>
+      <Invoke Class="HolidayRush.Setup" Method="RemoveBIRestApp" Phase="Unconfigure" When="Before"/>
     </Module>
   </Document>
 </Export>
