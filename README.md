@@ -4,7 +4,7 @@
 
 **What to look for.** Waiting has a price: the option "Wait" is free until Wed 16 Dec, and for every later order day the page counts the baskets lost, up to 277. And the three problems of the contest are on Sam's first screen as this Monday's numbers: late suppliers (the week's 205 store orders ship from the shelf even if every one of the 61 shipments in transit arrives a week late), expiring stock (96 lots will not ship before their ship-by day) and damp air (4 hours at 90% or more on Thu 17 Dec, 62 lots of sensitive goods on the shelf).
 
-**Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Three-minute tour**: [below](#three-minute-tour) · **Install**: clone and `./setup.sh`, [below](#install)
+**Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Video** (3 min): https://youtu.be/2Jw12gPaWdw · **Three-minute tour**: [below](#three-minute-tour) · **Install**: clone and `./setup.sh`, [below](#install)
 
 ## Three-minute tour
 
@@ -31,7 +31,7 @@
 | Complete the Survey | | |
 | First Article on Developer Community | | |
 | Second Article on Developer Community | | |
-| Video | | |
+| Video | Sam's Monday morning in the working app, 3 minutes: [on YouTube](https://youtu.be/2Jw12gPaWdw); the same file to download without registration: [Google Drive](https://drive.google.com/file/d/1siJChzOmFBoLKrSyNggTKz0XktlYQcc7/view) | + |
 
 ## Three things to check
 
@@ -82,6 +82,12 @@ Then paste one line. It installs the IPM client (the command from the IPM README
 
 ```
 s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c") zpm "enable -map -globally" zn "SC" zpm "load /home/irisowner/holidayrush"
+```
+
+From the public IPM registry the package installs without the clone: skip the `docker cp` command above and paste this line in place of the one above (`enable -community` also sets the community registry):
+
+```
+s version="latest" s r=##class(%Net.HttpRequest).%New(),r.Server="pm.community.intersystems.com",r.SSLConfiguration="ISC.FeatureTracker.SSL.Config" d r.Get("/packages/zpm/"_version_"/installer"),$system.OBJ.LoadStream(r.HttpResponse.Data,"c") zpm "enable -community" zn "SC" zpm "install sams-morning"
 ```
 
 It takes about 2 minutes. Every phase of `sams-morning` ends with `SUCCESS`, and `zpm "list"` shows `sams-morning 1.0.0`. The package adds the three custom objects to the SCO data model, compiles the app classes, loads the IRIS BI dashboards, copies the page, the saved forecasts and `tools/` to `holidayrush/` in the IRIS manager directory (`/usr/irissys/mgr/holidayrush/`), fetches and checks the data there as the Docker build does (the package carries no data: the SCO container downloads the 17 files from GitHub, unless `dataset/` of the clone has them) and runs the same setup as the Docker build on that copy (`HolidayRush.Setup`). There is no container `weather` here, so the humidity service reads the saved forecast from those files; to make it ask a weather source over HTTP, set `WeatherUrl` of `HolidayRush.Humidity.Service` in the SCO production (Interoperability > Configure > Production, the service, Basic Settings), for example `https://api.open-meteo.com/v1/forecast`. Sam's page and the API answer through the web server of that instance, for example http://localhost:52773/holidayrush/ behind the InterSystems Web Gateway, as in `docker-compose.yml`.
