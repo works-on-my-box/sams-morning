@@ -119,12 +119,15 @@ ClassMethod WarmUp()
 }
 
 /// Opens the decisions of Sam's page as SCO issues (the count, the KPI issue step, an analysis for each) and waits
-/// until each analysis waits for Sam.
+/// until each analysis waits for Sam. The issues an earlier install opened (an IPM upgrade) are closed and deleted
+/// first, as the full reset does, so that every analysis is made by this version; a new install has none.
 ClassMethod OpenDecisions()
 {
-    set result = ##class(HolidayRush.Morning.Decisions).Refresh()
+    set answer = ##class(HolidayRush.Morning.Decisions).FullReset(), done = (answer.%Get(0) = 200)
+    set result = $select(done: answer.%Get(1).refresh, 1: ##class(HolidayRush.Morning.Decisions).Refresh())
     write "Morning decisions: ", result.decisions, ", SCO KPI issues: ", $select($isobject(result.kpiIssues): result.kpiIssues.%ToJSON(), 1: result.%ToJSON()),
-        ", kpiStep: ", $select($isobject(result.kpiStep): result.kpiStep.%ToJSON(), 1: "none"), !
+        ", kpiStep: ", $select($isobject(result.kpiStep): result.kpiStep.%ToJSON(), 1: "none"),
+        ", issues of an earlier install deleted: ", $select(done: answer.%Get(1).deleted, 1: "none, "_answer.%Get(1).error), !
     write "Analyses waiting for Sam after ", ##class(HolidayRush.Morning.Decisions).WaitForAnalyses(), " s", !
 }
 
