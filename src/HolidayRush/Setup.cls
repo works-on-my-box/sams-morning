@@ -21,9 +21,10 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     // tools/weekend_replay.py) by default, the contest snapshot of Friday 11 Dec (dataset/) with DATASET=snapshot
     set dataset = $system.Util.GetEnviron("DATASET")
     if '$listfind($lb("", "monday", "snapshot"), dataset) write "DATASET must be monday or snapshot, not ", dataset, ! do $system.Process.Terminate(, 1)
-    // no data in root yet (the IPM install): fetched and checked as in the Docker build, a file of source (dataset/ of
-    // the folder the package is loaded from) with the right SHA-256 used as it is
-    if '##class(%File).DirectoryExists(root_"/dataset-monday") {
+    // no data in root yet (the IPM install), or the data of an earlier version without a file of this one (an IPM
+    // upgrade over 1.0.0, which has no weekendReceipts.csv): fetched and checked as in the Docker build, a file of
+    // source (dataset/ of the folder the package is loaded from) with the right SHA-256 used as it is
+    if ..MondayMissing(root) {
         // on a line of its own after the phase line of IPM
         write:$x !
         set failed = ..FetchData(root, source)
@@ -59,6 +60,21 @@ ClassMethod Run(root As %String = "/opt/holidayrush", source As %String = "") As
     do ..MondaySheet()
     // DeepSeeWeb for Sam with the PDF report (DSW is installed first: a dependency of the IPM package, a step of the Docker build)
     quit ##class(HolidayRush.BI.Dsw).Setup(root)
+}
+
+/// 1 when <var>folder</var> of <var>root</var> (the Monday dataset) lacks a file named in tools/dataset-monday.sha256 of
+/// root: no folder yet (the first IPM install) or the folder of an earlier version without a file this version adds (an
+/// IPM upgrade over 1.0.0: no weekendReceipts.csv). Then Run fetches and builds the data; in the Docker image the build
+/// has made the folder whole, and Run uses it as it is.
+ClassMethod MondayMissing(root As %String, folder As %String = "dataset-monday") As %Boolean [ Language = python ]
+{
+import os
+try:
+    with open(os.path.join(root, "tools", "dataset-monday.sha256"), encoding="ascii") as f:
+        names = [line.split()[-1] for line in f if line.strip()]
+except OSError:
+    return 1
+return int(not names or any(not os.path.isfile(os.path.join(root, folder, name)) for name in names))
 }
 
 /// The CrunchCo data into <var>root</var> by tools/fetch_dataset.py of root: the 17 files of the contest snapshot and
@@ -121,8 +137,10 @@ ClassMethod AddDecisionProcess(queueInterval As %Integer = 1)
     set role = ##class(HolidayRush.Morning.Decisions).#WORKFLOWROLE
     set sc = ##class(EnsLib.Workflow.RoleDefinition).CreateRole(role)
     if '##class(EnsLib.Workflow.UserDefinition).%ExistsId("sam") set sc = ##class(EnsLib.Workflow.UserDefinition).CreateUser("sam", "Sam, warehouse manager")
-    set sc = ##class(EnsLib.Workflow.RoleDefinition).AddUserToRole(role, "sam")
-    write "Workflow role ", role, ", user sam: ", $select($$$ISOK(sc): "added", 1: $system.Status.GetErrorText(sc)), !
+    // Sam is already in the role when the setup runs again (an IPM upgrade): adding him twice is an error
+    set member = ##class(EnsLib.Workflow.RoleMembership).%ExistsId(role_"||sam"), sc = $$$OK
+    if 'member set sc = ##class(EnsLib.Workflow.RoleDefinition).AddUserToRole(role, "sam")
+    write "Workflow role ", role, ", user sam: ", $select('$$$ISOK(sc): $system.Status.GetErrorText(sc), member: "already in it", 1: "added"), !
     set prod = ##class(Ens.Config.Production).%OpenId("SC.Core.BP.SCDefaultProduction")
     set process = ##class(HolidayRush.Morning.Decisions).#PROCESS, keeper = "HolidayRush.Morning.Keeper"
     for i = prod.Items.Count():-1:1 {

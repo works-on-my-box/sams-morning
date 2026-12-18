@@ -10,7 +10,10 @@ object WeekendReceipt of the SCO data model, and Sam's page uses it: GET /api/ho
   their lots came on the weekend's deliveries and from which suppliers, recomputed here from the lots of the count
   and the LotId of the CSV file;
 - on the contest snapshot (DATASET=snapshot) there is no such file: the table is empty, the dashboard has no weekend and
-  the analyses say nothing about the weekend's deliveries.
+  the analyses say nothing about the weekend's deliveries;
+- an install over an earlier version gets the table too: the setup fetches and builds the data when the Monday folder
+  lacks a file of tools/dataset-monday.sha256 (HolidayRush.Setup.MondayMissing, asked over the superserver), as the
+  folder of 1.0.0 lacks weekendReceipts.csv; dataset/ of the app, the 17 files without it, stands for that folder.
 """
 import os
 import re
@@ -19,6 +22,7 @@ import time
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_bi_report import connect  # noqa: E402
 from test_morning_decisions import lot_rows  # noqa: E402
 from test_morning_numbers import DATA, compute, sam_login  # noqa: E402
 
@@ -74,7 +78,27 @@ def analyses(t, keys):
     return got
 
 
+def upgrade(t):
+    """When the setup fetches and builds the data: HolidayRush.Setup.MondayMissing on the app's own folder (whole), on
+    dataset/ (the 17 files of the snapshot, as the Monday folder of 1.0.0, without weekendReceipts.csv) and on no folder."""
+    conn = connect("superuser", "SYS")
+    try:
+        import iris
+        server = iris.createIRIS(conn)
+        root = server.get("HolidayRush", "root")
+        missing = lambda *folder: server.classMethodValue("HolidayRush.Setup", "MondayMissing", root, *folder)
+        t.check(NAME + "upgrade: the Monday folder of the app has every file of tools/dataset-monday.sha256, the setup "
+                "uses it as it is", 0, missing())
+        t.check(NAME + "upgrade: a Monday folder without " + FILE + " (as 1.0.0 left it; dataset/ here): the setup fetches "
+                "and builds the data", (False, 1), (os.path.exists(os.path.join(DATA, "dataset", FILE)), missing("dataset")))
+        t.check(NAME + "upgrade: no Monday folder (the first IPM install): the setup fetches and builds the data", 1,
+                missing("no-such-folder"))
+    finally:
+        conn.close()
+
+
 def run(t):
+    upgrade(t)
     rows, receipts = expected(t)
     status, got = t.call("/api/SC/scdata/v1/weekendreceipts")
     got = got if isinstance(got, list) else []
