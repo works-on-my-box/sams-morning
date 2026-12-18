@@ -1,5 +1,7 @@
 """Weekend replay: the CrunchCo snapshot of Friday 11 Dec 2026 carried forward to Monday 14 Dec, 07:00,
-written as the same 17 files in the contest format.
+written as the same 17 files in the contest format, and one new table the contest data does not have,
+weekendReceipts.csv: a delivery record for every arrived shipment line, with its supplier, the committed and the
+arrival day and the stock lot it became (rule 3).
 
 Five rules and no random draws: the same input gives the same files, byte for byte.
 1. New store orders placed on 12 and 13 Dec. Baskets of each product: the demand plan of that day (rounded
@@ -11,7 +13,8 @@ Five rules and no random draws: the same input gives the same files, byte for by
    11 Dec. Shipments already later than any delivered shipment of the snapshot (ETA at least 6 days before
    11 Dec) stay in transit; so do shipments with ETA 12 Dec or later, with their ETA.
 3. An arrived shipment line becomes a stock lot. It expires on its arrival day plus the longest shelf life
-   left among the lots of that item in stock on 11 Dec (the data has no production dates).
+   left among the lots of that item in stock on 11 Dec (the data has no production dates). Its delivery record
+   goes into weekendReceipts.csv, in the order the lots are made.
 4. Open store orders and the rest of partly shipped store orders with a committed ship date 11-13 Dec ship on
    that day when the stock lots usable that day cover them; units are taken by the task 2 rule (the lot that
    expires next, skipping lots expired or expiring within 3 weeks). A partly shipped order gets a second
@@ -20,8 +23,8 @@ Five rules and no random draws: the same input gives the same files, byte for by
 5. Nothing else changes.
 
 Usage: python3 tools/weekend_replay.py [DATASET_DIR [OUT_DIR]]
-DATASET_DIR defaults to dataset/; with OUT_DIR the 17 files are written there; the summary of each rule is
-printed as JSON.
+DATASET_DIR defaults to dataset/; with OUT_DIR the 17 files and weekendReceipts.csv are written there; the summary
+of each rule is printed as JSON.
 """
 import csv
 import io
@@ -38,6 +41,10 @@ FILES = ["BOM.csv", "carriers.csv", "customers.csv", "demandPlan.csv", "inventor
          "productInventory.csv", "products.csv", "purchaseOrderLines.csv", "purchaseOrders.csv",
          "salesOrderLines.csv", "salesOrders.csv", "salesShipmentLines.csv", "salesShipments.csv",
          "suppliers.csv", "supplyShipmentLines.csv", "supplyShipments.csv"]
+# the new table of Monday: one delivery record per arrived shipment line, the stock lot it became (rule 3)
+RECEIPTS = "weekendReceipts.csv"
+RECEIPT_FIELDS = ["ID", "ShipmentId", "ShipmentLineId", "SupplierId", "ProductId", "Quantity", "UoM", "CommittedDate",
+                  "ArrivalDate", "DaysAfterCommitted", "LotId", "ExpirationDate"]
 SNAPSHOT = date(2026, 12, 11)
 WEEKEND = [date(2026, 12, 12), date(2026, 12, 13)]
 MIN_DAYS = 21            # the ship-by rule of task 2: a lot ships only with 3 weeks of shelf life left
@@ -107,6 +114,21 @@ class Table:
                 csv.writer(buf, lineterminator="").writerow([r[k] for k in self.fields])
                 out.append(buf.getvalue())
         return (self.newline.join(out) + self.newline).encode("utf-8")
+
+
+class NewTable:
+    """A file the snapshot does not have: its rows, written in the CSV format of the snapshot files."""
+
+    def __init__(self, fields, newline):
+        self.fields, self.newline, self.rows = fields, newline, []
+
+    def text(self):
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator=self.newline)
+        writer.writerow(self.fields)
+        for r in self.rows:
+            writer.writerow([r[k] for k in self.fields])
+        return buf.getvalue().encode("utf-8")
 
 
 def replay(folder):
@@ -233,6 +255,7 @@ def replay(folder):
 
     # ---- rules 3 and 4, day by day: arrivals first, then the orders of the day
     lots = rows["productInventory.csv"]
+    receipts = NewTable(RECEIPT_FIELDS, t["productInventory.csv"].newline)
     carrier, transit = {}, {}
     ships_of_store = defaultdict(list)
     for s in rows["salesShipments.csv"]:
@@ -255,6 +278,13 @@ def replay(folder):
                        "ExpirationDate": expires.strftime("%Y-%m-%d %H:%M:%S")}
                 lots.append(lot)
                 new_lots.append(lot)
+                receipts.rows.append({
+                    "ID": str(uuid.uuid5(NAMESPACE, "receipt/" + line["ID"])), "ShipmentId": s["ID"],
+                    "ShipmentLineId": line["ID"], "SupplierId": s["SupplierId"], "ProductId": item,
+                    "Quantity": line["Quantity"], "UoM": line["UoM"], "CommittedDate": stamp(s["CommittedDeliveryDate"]),
+                    "ArrivalDate": stamp(s["DeliveryDate"]),
+                    "DaysAfterCommitted": str((d - day(s["CommittedDeliveryDate"])).days), "LotId": lot["id"],
+                    "ExpirationDate": lot["ExpirationDate"]})
         ship_by = stamp((d + timedelta(days=MIN_DAYS)).isoformat())
         # the lines still to ship of each order: all lines of an open order, the rest of a partly shipped one
         rest_of = {o["ID"]: [(line, float(line["Quantity"]) - shipped_qty[line["ID"]]) for line in lines_of[o["ID"]]
@@ -312,6 +342,9 @@ def replay(folder):
         "notShipped": not_shipped,
         "unitsTaken": {k: round(v) for k, v in sorted(taken.items())}}
     summary["rule 5"] = {"unchangedFiles": [name for name in FILES if not t[name].changed()]}
+    summary[RECEIPTS] = {"records": len(receipts.rows), "shipments": len({r["ShipmentId"] for r in receipts.rows}),
+                         "units": round(sum(float(r["Quantity"]) for r in receipts.rows))}
+    t[RECEIPTS] = receipts
     return t, summary
 
 

@@ -173,6 +173,7 @@
     $("rules").hidden = which !== "rules";
     $("basis").hidden = which !== "today" || !$("basis").textContent;
     $("since").hidden = which !== "today" || !$("since").textContent;
+    $("arrived").hidden = which !== "today" || !$("arrived").childElementCount;
     $("damp").hidden = which !== "today" || !$("damp").textContent;
     $("tabToday").classList.toggle("on", which === "today");
     $("tabRules").classList.toggle("on", which === "rules");
@@ -203,6 +204,20 @@
       const w = dash.weekend;
       since.append("Since Friday's snapshot: ", el("b", null, num(w.shipmentsArrived)), " shipments arrived \u00b7 ",
         el("b", null, num(w.newStoreOrders)), " new store orders \u00b7 ", el("b", null, num(w.ordersShipped)), " orders shipped");
+    }
+    // what arrived, by supplier: the delivery records of the weekend (the table WeekendReceipt), folded; the folder
+    // keeps its open state when the page reads its numbers again
+    const arrived = $("arrived"), r = dash.weekend && dash.weekend.receipts;
+    if (r && r.lots) {
+      const late = d => typeof d === "number" && d > 0 ? num(d) : "on time";
+      const most = Math.max(...r.bySupplier.map(s => s.mostDaysLate));
+      const row = (tag, cells) => el("tr", null, ...cells.map((c, i) => el(tag, i ? "n" : null, c)));
+      arrived.replaceChildren(el("summary", null, "What arrived"), el("table", null,
+        el("thead", null, row("th", ["Supplier", "Deliveries", "Lots", "Units", "Most days late"])),
+        el("tbody", null, ...r.bySupplier.map(s => row("td", [s.name, num(s.shipments), num(s.lots), num(s.units), late(s.mostDaysLate)]))),
+        el("tfoot", null, row("td", ["All", num(r.shipments), num(r.lots), num(r.units), late(most)]))));
+    } else {
+      arrived.replaceChildren();
     }
     $("tiers").replaceChildren(tierOrders(), tierPlan(), tierStock());
     $("bottom").replaceChildren(...bottom());

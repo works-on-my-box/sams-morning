@@ -26,6 +26,9 @@ a{color:var(--accent)}
 .since{margin:6px 20px 0;color:var(--muted);font-size:13px}
 .since b{color:var(--ink)}
 .since.damp{color:var(--ink)}
+.arrived summary{cursor:pointer;color:var(--accent);width:max-content}
+.arrived table{max-width:620px;margin:4px 0 2px;background:var(--card);border-radius:8px;color:var(--ink)}
+.arrived tfoot td{font-weight:600;border-bottom:0}
 main,.rules{padding:8px 20px 24px}
 .login{background:var(--card);border-radius:8px;padding:16px 20px;max-width:320px;margin:16px 20px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
 .login input{display:block;width:100%;margin:4px 0 10px;padding:6px}

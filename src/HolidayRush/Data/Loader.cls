@@ -6,7 +6,9 @@
 Class HolidayRush.Data.Loader
 {
 
-/// Deletes the rows of the 17 dataset tables and loads every CSV again.
+/// Deletes the rows of the 17 dataset tables and loads every CSV again; then the new table of Monday,
+/// weekendReceipts.csv (tools/weekend_replay.py), into the custom object WeekendReceipt when <var>dir</var> has it
+/// (the contest snapshot has not: the table is then empty).
 /// Returns a JSON string: rows loaded and rows rejected per table.
 ClassMethod LoadAll(dir As %String = "/opt/holidayrush/dataset") As %String [ Language = python ]
 {
@@ -87,12 +89,21 @@ PLAN = [
         ("OrderLineNumber", "salesOrderLineNumber", None), ("ProductId", "productId", None),
         ("Quantity", "quantityShipped", None), ("UoM", "unitOfMeasure", None)]),
 ]
+# the new table of Monday: one delivery record per supply shipment line that arrived over the weekend, the stock lot
+# it became (the custom object WeekendReceipt of src/model)
+RECEIPTS = ("WeekendReceipt", "weekendReceipts.csv", [("ID", "uid", None), ("ShipmentId", "shipmentId", None),
+    ("ShipmentLineId", "shipmentLineId", None), ("SupplierId", "supplierId", None), ("ProductId", "productId", None),
+    ("Quantity", "quantity", None), ("UoM", "unitOfMeasure", None), ("CommittedDate", "committedDate", ts),
+    ("ArrivalDate", "arrivalDate", ts), ("DaysAfterCommitted", "daysAfterCommitted", None), ("LotId", "lotId", None),
+    ("ExpirationDate", "expirationDate", ts)])
 
-for table, _, _ in reversed(PLAN):
+for table, _, _ in reversed(PLAN + [RECEIPTS]):
     try:
         iris.sql.exec(f"DELETE FROM SC_Data.{table}")
     except Exception:
         pass  # an empty table answers SQLCODE 100, which Python sees as an error
+if os.path.exists(os.path.join(dir, RECEIPTS[1])):
+    PLAN.append(RECEIPTS)
 
 report = {}
 for table, fname, cols in PLAN:

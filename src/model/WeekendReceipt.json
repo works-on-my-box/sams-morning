@@ -1,0 +1,17 @@
+{
+  "objectName": "WeekendReceipt",
+  "description": "One delivery record of the weekend before Monday 14 Dec, a supply shipment line that arrived and the stock lot it became",
+  "attributes": [
+    { "name": "shipmentId", "dataType": "String", "required": 1, "description": "SCO supply shipment uid of the delivery" },
+    { "name": "shipmentLineId", "dataType": "String", "required": 1, "description": "SCO supply shipment line uid" },
+    { "name": "supplierId", "dataType": "String", "required": 1, "description": "SCO supplier uid of the delivery" },
+    { "name": "productId", "dataType": "String", "required": 1, "description": "SCO product uid of the item delivered" },
+    { "name": "quantity", "dataType": "Numeric", "required": 0, "description": "Units that arrived on the line" },
+    { "name": "unitOfMeasure", "dataType": "String", "required": 0, "description": "Unit of the quantity" },
+    { "name": "committedDate", "dataType": "DateTime", "required": 0, "description": "Committed delivery time of the shipment, the day lateness is counted from" },
+    { "name": "arrivalDate", "dataType": "DateTime", "required": 0, "description": "Time the shipment arrived at the warehouse" },
+    { "name": "daysAfterCommitted", "dataType": "Integer", "required": 0, "description": "Days from the committed day to the arrival day, below 0 when early" },
+    { "name": "lotId", "dataType": "String", "required": 1, "description": "SCO product inventory uid of the stock lot the line became" },
+    { "name": "expirationDate", "dataType": "DateTime", "required": 0, "description": "Expiration time of that lot" }
+  ]
+}

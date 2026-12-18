@@ -1,8 +1,10 @@
 """Checks of the weekend replay (tools/weekend_replay.py) and of the count of tests/monday_numbers.py, from the
 CSV files only (no app needed): python3 tests/check_weekend_replay.py [DATASET_DIR]
 
-- the replay gives the same 17 files on every run, and they are the files of dataset-monday/;
+- the replay gives the same 17 files and weekendReceipts.csv on every run, and they are the files of dataset-monday/;
 - each of its five rules, recomputed here from the snapshot by separate code;
+- weekendReceipts.csv, the new table: one record per arrived shipment line, each matching its shipment line and the
+  stock lot it became in productInventory.csv (92 records, 49 deliveries, 25,373 units);
 - the count of monday_numbers.py gives the numbers of tests/test_morning_numbers.py on both datasets;
 - the honesty check of the screen: the top decision is the same (type and object) on Friday and on Monday; the
   orders past due on Monday are those of Friday; the top decision of Monday is due by the Sunday of the screen's
@@ -54,15 +56,17 @@ def run(c, folder):
     snap = test_morning_numbers.read_dataset(folder)
     tables, summary = weekend_replay.replay(folder)
     again, _ = weekend_replay.replay(folder)
-    c.check("replay: the same 17 files on a second run", {n: t.text() for n, t in tables.items()},
+    c.check("replay: the same 17 files and weekendReceipts.csv on a second run", {n: t.text() for n, t in tables.items()},
             {n: t.text() for n, t in again.items()})
+    c.check("replay: its files are the 17 of the snapshot and weekendReceipts.csv", sorted(weekend_replay.FILES + ["weekendReceipts.csv"]),
+            sorted(tables))
     if os.path.abspath(folder) == os.path.abspath(os.path.join(test_morning_numbers.DATA, "dataset")):
         files = {}
-        for n in weekend_replay.FILES:
+        for n in weekend_replay.FILES + ["weekendReceipts.csv"]:
             with open(os.path.join(test_morning_numbers.DATA, "dataset-monday", n), "rb") as f:
                 files[n] = f.read()
-        c.check("replay: dataset-monday/ is the replay of dataset/, byte for byte (files that differ)", [],
-                [n for n in weekend_replay.FILES if tables[n].text() != files[n]])
+        c.check("replay: dataset-monday/ is the replay of dataset/, byte for byte, weekendReceipts.csv too (files that differ)",
+                [], [n for n in files if tables[n].text() != files[n]])
     out = {n: rows_of(t) for n, t in tables.items()}
     c.check("replay: 17 files with the headers of the snapshot", {n: list(snap(n)[0].keys()) for n in weekend_replay.FILES},
             {n: list(out[n][0].keys()) for n in weekend_replay.FILES})
@@ -131,6 +135,42 @@ def run(c, folder):
     c.check("rule 3: the lots of the snapshot keep item and expiration", True,
             all(out_lots[r["id"]]["ProductId"] == r["ProductId"] and out_lots[r["id"]]["ExpirationDate"] == r["ExpirationDate"]
                 for r in snap("productInventory.csv")))
+
+    # ---- the new table weekendReceipts.csv: one delivery record per arrived line, with the lot it became
+    receipts = out["weekendReceipts.csv"]
+    c.check("receipts: the columns of weekendReceipts.csv",
+            ["ID", "ShipmentId", "ShipmentLineId", "SupplierId", "ProductId", "Quantity", "UoM", "CommittedDate",
+             "ArrivalDate", "DaysAfterCommitted", "LotId", "ExpirationDate"],
+            next(csv.reader(io.StringIO(tables["weekendReceipts.csv"].text().decode("utf-8")))))
+    expires = {x[0]: x[3] for v in arriving.values() for x in v}
+    full = lambda v: v if len(v) > 10 else v + " 00:00:00"
+    want = {}
+    for r in snap("supplyShipmentLines.csv"):
+        if r["ShipmentId"] in arrived:
+            s, lot = before[r["ShipmentId"]], str(uuid.uuid5(weekend_replay.NAMESPACE, "lot/" + r["ID"]))
+            rid = str(uuid.uuid5(weekend_replay.NAMESPACE, "receipt/" + r["ID"]))
+            want[rid] = {"ID": rid, "ShipmentId": s["ID"], "ShipmentLineId": r["ID"], "SupplierId": s["SupplierId"],
+                         "ProductId": r["ProductId"], "Quantity": r["Quantity"], "UoM": r["UoM"],
+                         "CommittedDate": full(s["CommittedDeliveryDate"]), "ArrivalDate": full(after[s["ID"]]["DeliveryDate"]),
+                         "DaysAfterCommitted": str((arrived[s["ID"]] - d(s["CommittedDeliveryDate"])).days),
+                         "LotId": lot, "ExpirationDate": expires[lot]}
+    c.check("receipts: one record per arrived shipment line, recomputed (supplier, committed and arrival day, days after, lot)",
+            want, {r["ID"]: r for r in receipts})
+    c.check("receipts: in the order the lots are made", [r["id"] for r in out["productInventory.csv"] if r["id"] not in old_ids],
+            [r["LotId"] for r in receipts])
+    line_of = {r["ID"]: r for r in snap("supplyShipmentLines.csv")}
+    c.check("receipts: each record is its shipment line (shipment, item, quantity, unit)", True,
+            all(tuple(line_of[r["ShipmentLineId"]][k] for k in ("ShipmentId", "ProductId", "Quantity", "UoM"))
+                == (r["ShipmentId"], r["ProductId"], r["Quantity"], r["UoM"]) for r in receipts))
+    c.check("receipts: each record is a lot of Monday's productInventory.csv (item, expiration, the warehouse it arrived at, "
+            "no more units than arrived)", True,
+            all(r["LotId"] in out_lots and out_lots[r["LotId"]]["ProductId"] == r["ProductId"]
+                and out_lots[r["LotId"]]["ExpirationDate"] == r["ExpirationDate"]
+                and out_lots[r["LotId"]]["LocationId"] == before[r["ShipmentId"]]["DestinationId"]
+                and float(out_lots[r["LotId"]]["Quantity"]) <= float(r["Quantity"]) for r in receipts))
+    c.check("receipts: 92 records, 49 deliveries (every shipment that arrived), 25,373 units",
+            (92, 49, True, 25373), (len(receipts), len({r["ShipmentId"] for r in receipts}),
+                                     {r["ShipmentId"] for r in receipts} == set(arrived), round(sum(float(r["Quantity"]) for r in receipts))))
 
     # ---- rule 1: new store orders of 12 and 13 Dec
     old = snap("salesOrders.csv")

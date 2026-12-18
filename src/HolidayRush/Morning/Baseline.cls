@@ -34,9 +34,10 @@ ClassMethod Today(loaded As %String)
 }
 
 /// The numbers next to today's in GET /dashboard: "data" (files, records and rejected rows loaded), "snapshot" (the
-/// three tiers of Friday 11 Dec and its safety margin, on Monday only), "weekend" (since the snapshot, Monday only),
-/// "safety" (this week's store orders short if every shipment in transit comes SAFETYDAYS days later), "rules" (the
-/// rules of damp air: very damp from, the goods sensitive to it).
+/// three tiers of Friday 11 Dec and its safety margin, on Monday only), "weekend" (since the snapshot, Monday only,
+/// with "receipts": what arrived, from the table WeekendReceipt), "safety" (this week's store orders short if every
+/// shipment in transit comes SAFETYDAYS days later), "rules" (the rules of damp air: very damp from, the goods
+/// sensitive to it).
 ClassMethod Add(out As %DynamicObject)
 {
     set loaded = {}.%FromJSON($get(^HolidayRush("loaded"), "{}"))
@@ -55,6 +56,29 @@ ClassMethod Add(out As %DynamicObject)
         set v = $get(^HolidayRush(key))
         if v = "" { do out.%Set(key, "", "null") } else { do out.%Set(key, {}.%FromJSON(v)) }
     }
+    if $isobject(out.weekend) set out.weekend.receipts = {}.%FromJSON(..Receipts())
+}
+
+/// What arrived over the weekend, from the delivery records of the table WeekendReceipt (weekendReceipts.csv of
+/// Monday, HolidayRush.Data.Loader), as JSON: deliveries, lots and units in all, and by supplier, with the most days
+/// an arrival came after its committed day.
+ClassMethod Receipts() As %String [ Language = python ]
+{
+import json, iris
+name = {uid: n for uid, n in iris.sql.exec("SELECT uid, %EXACT(name) FROM SC_Data.Supplier")}
+by, shipments = {}, set()
+for supplier, shipment, quantity, days in iris.sql.exec(
+        "SELECT supplierId, shipmentId, quantity, daysAfterCommitted FROM SC_Data.WeekendReceipt"):
+    s = by.setdefault(supplier, {"shipments": set(), "lots": 0, "units": 0.0, "mostDaysLate": None})
+    s["shipments"].add(shipment)
+    s["lots"] += 1
+    s["units"] += float(quantity or 0)
+    s["mostDaysLate"] = int(days) if s["mostDaysLate"] is None else max(s["mostDaysLate"], int(days))
+    shipments.add(shipment)
+rows = [{"supplier": k, "name": name.get(k, k), "shipments": len(v["shipments"]), "lots": v["lots"],
+         "units": round(v["units"]), "mostDaysLate": v["mostDaysLate"]} for k, v in sorted(by.items())]
+return json.dumps({"shipments": len(shipments), "lots": sum(r["lots"] for r in rows),
+                   "units": sum(r["units"] for r in rows), "bySupplier": rows})
 }
 
 /// The store orders past their ship date on Friday's snapshot (JSON list of ids; "" on the snapshot itself): the

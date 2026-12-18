@@ -142,7 +142,9 @@ def run(t):
                    "shipmentsArrived": sum(1 for s_id in transit if status.get(s_id, "shipped") != "shipped"),
                    "newStoreOrders": sum(1 for r in monday_rows("salesOrders.csv") if r["ID"] not in orders),
                    "ordersShipped": len({r["OrderId"] for r in monday_rows("salesShipmentLines.csv") if r["ShipmentId"] not in shipments})}
-        t.check(NAME + "weekend: shipments arrived, new store orders, orders shipped", weekend, dash.get("weekend"))
+        # its section "receipts", from the table WeekendReceipt: tests/test_weekend_receipts.py
+        t.check(NAME + "weekend: shipments arrived, new store orders, orders shipped", weekend,
+                {k: v for k, v in (dash.get("weekend") or {}).items() if k != "receipts"})
 
     check_texts(t, rows, screen)
 

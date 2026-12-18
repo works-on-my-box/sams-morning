@@ -198,7 +198,7 @@ ClassMethod CreateSam(password As %String)
         _" SC_Core_Analytics_KPI.KpiDefinition, SC_Core_Analytics_KPI.DeepseeKpiSpec, SC_Core_Analytics_KPI.KpiDimension,"
         _" SC_Data.Supplier, SC_Data.Customer, SC_Data.BOM, SC_Data.InventoryThreshold, SC_Data.DemandPlan, SC_Data.PurchaseOrder,"
         _" SC_Data.PurchaseOrderLine, SC_Data.SupplyShipment, SC_Data.SupplyShipmentLine, SC_Data.SalesOrder, SC_Data.SalesOrderLine,"
-        _" SC_Data.SalesShipmentLine, SC_Data.MorningDecision TO HolidayRushSam")
+        _" SC_Data.SalesShipmentLine, SC_Data.MorningDecision, SC_Data.WeekendReceipt TO HolidayRushSam")
     write "SQL SELECT for HolidayRushSam: ", $select(rs.%SQLCODE = 0: "granted", 1: rs.%Message), !
 }
 
