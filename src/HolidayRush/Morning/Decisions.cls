@@ -943,6 +943,21 @@ if key == "3-pastBoundary":
     edge = (as_of - D.timedelta(days=int(count._GetParameter("MINDAYS")) - offer_days)).isoformat()
     why += " At {} days of shelf life, {} of these {} lots can ship today.".format(offer_days, sum(1 for i in r["ids"] if lots[i]["boundary"] >= edge), r["lots"])
 impact = "{} items: {}. First ship-by day {}.".format(len(r["items"]), ", ".join(r["items"]), fmt(r["firstBoundary"]))
+# the lots that will not ship that came on the weekend's deliveries, by supplier: the table WeekendReceipt (the delivery
+# records of Monday; empty on the contest snapshot, and then nothing is said)
+came = {lot: sup for lot, sup in iris.sql.exec("SELECT lotId, supplierId FROM SC_Data.WeekendReceipt")}
+if came and key in ("3-boundaryThisWeek", "3-boundaryLater"):
+    by_sup = {}
+    for i in r["ids"]:
+        if i in came:
+            by_sup[came[i]] = by_sup.get(came[i], 0) + 1
+    if by_sup:
+        sup_name = {uid: n for uid, n in iris.sql.exec("SELECT uid, %EXACT(name) FROM SC_Data.Supplier")}
+        parts = ["{} ({})".format(sup_name.get(s, s), k) for s, k in sorted(by_sup.items(), key=lambda x: (-x[1], x[0]))]
+        impact += " {} of these {} lots came on the weekend's deliveries, from {}.".format(
+            num(sum(by_sup.values())), num(r["lots"]), parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1])
+    else:
+        impact += " None of these {} lots came on the weekend's deliveries.".format(num(r["lots"]))
 data = {"key": key, "baskets": 0, "basis": "stock", "row": {"lots": r["lots"], "units": r["units"], "usd": r["usd"], "firstBoundary": r["firstBoundary"]},
         "recommendedBy": by, "recommendedFlagFor": "customer first"}
 if notes:

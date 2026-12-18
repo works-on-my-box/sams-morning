@@ -6,17 +6,26 @@ object WeekendReceipt of the SCO data model, and Sam's page uses it: GET /api/ho
 - "receipts" equals the same numbers recomputed here from the CSV file by separate code, and its deliveries are the
   shipments the weekend counted as arrived;
 - Sam reads the same through the API of his page;
-- on the contest snapshot (DATASET=snapshot) there is no such file: the table is empty and the dashboard has no weekend.
+- the decisions on lots that will not ship (type 3, ship-by day this week or later) say in their analysis how many of
+  their lots came on the weekend's deliveries and from which suppliers, recomputed here from the lots of the count
+  and the LotId of the CSV file;
+- on the contest snapshot (DATASET=snapshot) there is no such file: the table is empty, the dashboard has no weekend and
+  the analyses say nothing about the weekend's deliveries.
 """
 import os
+import re
 import sys
-from collections import defaultdict
+import time
+from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_morning_numbers import DATA, sam_login  # noqa: E402
+from test_morning_decisions import lot_rows  # noqa: E402
+from test_morning_numbers import DATA, compute, sam_login  # noqa: E402
 
 NAME = "weekend receipts: "
 FILE = "weekendReceipts.csv"
+WONT_SHIP = ("3-boundaryThisWeek", "3-boundaryLater")
+CAME = re.compile(r"(?:None of these [\d,]+ lots|[\d,]+ of these [\d,]+ lots) came on the weekend's deliveries(?:, from .*?\))?\.")
 
 
 def expected(t):
@@ -39,6 +48,32 @@ def record(shipment, line, supplier, item, quantity, unit, days, lot):
     return shipment, line, supplier, item, float(quantity), unit, int(days), lot
 
 
+def came_sentence(t, rows, row):
+    """The sentence of a type 3 row on the lots that came on the weekend's deliveries, from the CSV files (None
+    without delivery records)."""
+    if not rows:
+        return None
+    supplier = {r["LotId"]: r["SupplierId"] for r in rows}
+    name = {r["ID"]: r["Name"] for r in t.csv("suppliers.csv")}
+    by = Counter(supplier[i] for i in row["ids"] if i in supplier)
+    if not by:
+        return "None of these {:,} lots came on the weekend's deliveries.".format(row["lots"])
+    parts = ["{} ({})".format(name[s], k) for s, k in sorted(by.items(), key=lambda x: (-x[1], x[0]))]
+    return "{:,} of these {:,} lots came on the weekend's deliveries, from {}.".format(
+        sum(by.values()), row["lots"], parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1])
+
+
+def analyses(t, keys):
+    """The analysis of each decision of keys on GET /morning/decisions; waits up to 60 s for every analysis."""
+    for _ in range(60):
+        rows = {d["decision"]: d for d in t.get("/api/holidayrush/morning/decisions").get("decisions", [])}
+        got = {k: (rows.get(k) or {}).get("analysis") or {} for k in keys}
+        if all(a.get("impact") for a in got.values()):
+            break
+        time.sleep(1)
+    return got
+
+
 def run(t):
     rows, receipts = expected(t)
     status, got = t.call("/api/SC/scdata/v1/weekendreceipts")
@@ -54,6 +89,17 @@ def run(t):
     t.check_map(NAME + "the days of the records: committed, arrival, expiration of the lot",
                 {r["ID"]: (r["CommittedDate"][:10], r["ArrivalDate"][:10], r["ExpirationDate"][:10]) for r in rows},
                 {g.get("uid"): tuple(str(g.get(k) or "")[:10] for k in ("committedDate", "arrivalDate", "expirationDate")) for g in got})
+
+    # the decisions on lots that will not ship: how many of their lots came on the weekend's deliveries, from whom
+    rows3 = {k: v for k, v in lot_rows(compute(t.csv, as_of=t.as_of), t.as_of).items() if k in WONT_SHIP}
+    got = analyses(t, rows3)
+    t.check_map(NAME + "type 3, lots that will not ship: the lots that came on the weekend's deliveries, by supplier (by LotId)",
+                {k: came_sentence(t, rows, row) for k, row in rows3.items()},
+                {k: (CAME.search(a.get("impact") or "") or [None])[0] for k, a in got.items()})
+    if rows:
+        t.check(NAME + "Monday: lots that will not ship that came on the weekend's deliveries, of all that will not ship",
+                (63, 96), (sum(1 for row in rows3.values() for i in row["ids"] if i in {r["LotId"] for r in rows}),
+                           sum(row["lots"] for row in rows3.values())))
 
     dash = t.get("/api/holidayrush/dashboard")
     if not rows:
