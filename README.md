@@ -1,10 +1,20 @@
 # Sam's Morning
 
-**TL;DR.** Monday 14 Dec, 07:00: Sam gets seven decisions, the biggest first, each with its options, what they close and what they cost. The top one, an order of Dark Chocolate Santas, says how long the order can wait: the option "Wait" is free until Wed 16 Dec, and for every later order day the page counts the baskets lost, up to 277. He presses "Decide", and SCO places the purchase order: 1,024 units from North Pole Confections for $3,328, with its own number in the SCO data; then SCO closes the issue under Sam's name. The order is written by the analysis process in the SCO production through the SCO Data API, not by the page. The weekend is in the data: the Monday is computed from the contest snapshot of Friday 11 Dec by five rules with no random draws (49 deliveries arrived, 147 store orders came in, 67 shipped). Any IRIS BI dashboard, his Monday sheet among them, also runs in a Streamlit app (the idea DPI-I-710).
+**TL;DR.** Monday 14 Dec, 07:00. Dark Chocolate Santas run out on Wed 23 Dec, and Sam's page shows what each day of waiting costs:
 
-**What to look for.** The three problems of the contest are on Sam's first screen as this Monday's numbers: late suppliers (the week's 205 store orders ship from the shelf even if every one of the 61 shipments in transit arrives a week late), expiring stock (96 lots will not ship before their ship-by day) and damp air (4 hours at 90% or more on Thu 17 Dec, 62 lots of sensitive goods on the shelf).
+| Order placed on | by Wed 16 Dec | Thu 17 | Fri 18 | Sat 19 | Sun 20 | Mon 21 Dec |
+| --- | --- | --- | --- | --- | --- | --- |
+| Baskets of 21–27 Dec lost | 0 | 43 | 138 | 138 | 182 | **277** |
+
+He presses "Decide". SCO creates the purchase order (1,024 units from North Pole Confections, $3,328) and closes its issue under Sam's name:
+
+![After "Decide": the purchase order in SCO, the issue closed, resolution user sam](docs/decided-row.png)
+
+Six more decisions wait below it: 82 store orders past their ship date, four groups of lots that are expired or will not ship, and damp air on Thursday. The data is the contest snapshot of Friday 11 Dec, carried to Monday by five rules with no random draws. Any IRIS BI dashboard also runs in a Streamlit app (the idea DPI-I-710).
 
 **Online demo** (no login): https://sams-morning.treadlehq.com/holidayrush/ · **Video** (3 min): https://youtu.be/2Jw12gPaWdw · **How "Decide" becomes an order**: [article](https://community.intersystems.com/post/click-purchase-order-closing-sco-issues-through-workflow-and-data-api) · **Three-minute tour**: [below](#three-minute-tour) · **Install**: clone and `./setup.sh`, [below](#install)
+
+**Open Exchange moderator review**, 16 Dec 2026: documentation "Excellent", possibility to start "Seamless", functionality "Fully Functional: All described features work as intended."
 
 ## Three-minute tour
 
